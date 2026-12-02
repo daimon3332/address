@@ -8,7 +8,7 @@ on:
       version:
         description: Release version, for example v2.5.0
         required: true
-        default: v2.5.0
+        default: v2.5.1
 
 permissions:
   contents: read
@@ -114,30 +114,24 @@ jobs:
         run: |
           version='${{ steps.version.outputs.value }}'
           cat > release/RELEASE_NOTES.md <<'NOTES'
-          ### Speed
-          - Nationwide address generation no longer slows down in countries where many rows were retired; a pick reads a few index entries instead of falling back to a wide scan.
-          - Pages load their scripts in one parallel batch and start their first requests before the stylesheet arrives. The pinyin dictionary and each admin view load only when used, which cuts the home page's largest script from 306 KB to 19 KB.
-          - `/`, `/admin/` and `/access/` answer with a redirect to the visitor's language instead of a page that redirects in script.
-          - The coverage listing behind the dashboard and the public monitor is served from a cached value while it refreshes.
+          ### English addresses
+          - Japanese addresses use the official romanization from the national address registry for towns, wards and cities (`Nyoi 5-chome`, `Sawara-ku, Fukuoka-shi`) instead of machine translations, and house numbers in the hyphenated Japan Post form (`11番10号` → `11-10`).
+          - House numbers and units in Russia, Taiwan, Thailand, South Korea, Hong Kong, Saudi Arabia and Turkey are written in Latin script (`1А` → `1A`, `地下二層` → `B2F.`, `หมู่4` → `Moo 4`, `9동` → `9-dong`, `第17座` → `Block 17`). Addresses whose premise holds local-script text that cannot be converted without inventing a translation are no longer published.
+          - The recipient line of English addresses gives Chinese names in Hanyu Pinyin, Korean names in the Revised Romanization with customary surnames (Kim, Lee, Park) and Russian names in passport transliteration. Japanese, Thai and Arabic names stay as generated.
+          - Other Latin-script display languages built from the English address benefit from the same changes.
 
-          ### Map
-          - Selecting a country on the coverage map and zooming in shows county-level boundaries with their names on hover, for the 24 countries where Overture Maps publishes them.
+          ### Chinese addresses
+          - Japanese towns and cities keep their kanji instead of machine translations, and Japanese prefectures carry 都/道/府/县 consistently.
 
-          ### Sync
-          - A source that imported only its per-run growth step now continues on the same source version until it reaches its limit. Before, it waited for the next upstream release.
-          - Australia imports per state, and the England and Northern Ireland limits are higher.
-          - Sync startup no longer runs a whole-pool scan that timed out on large databases.
-          - The Japan ABR import source is removed: it never completed, and no open replacement carries postcodes. Published Japanese addresses stay available.
-
-          ### Storage
-          - Completed translation bookkeeping rows and an index that duplicated the evidence primary key are removed at sync startup, freeing several gigabytes on large installs.
+          ### Data quality
+          - Every row an import writes is checked against region boundaries and the city gate, not only rows whose postcode was inferred. Localities with a number glued on (`Burgos11`) are rejected.
 
           ### Fixes
-          - Chinese communities whose names contain a character the pinyin dictionary cannot romanize are no longer served with that character left in the English address.
+          - A China sync waiting more than about 25 days for next month's quota no longer re-runs its scheduler continuously; Node fired such long timers after 1 ms, which kept the database busy recounting communities.
 
           ### Verification
           - JavaScript/TypeScript tests, Python tests, type checks, build and the public-release audit.
-          - Live API and browser validation in production, a 500-sample contract audit per country, and full-pool quality audits for the countries whose data changed.
+          - Production deployment with live checks, 500-sample contract audits per country including new checks for local script in English fields, recipient lines and single-line addresses, and full-pool quality audits.
           NOTES
       - name: Publish stable GitHub release
         shell: bash
