@@ -86,6 +86,8 @@ const checkpointStrategyVersions: Record<ProviderName, string> = {
 const checkpointStrategyVersion = (provider: string): string =>
   checkpointStrategyVersions[provider as ProviderName] || 'community-poi-v7';
 const credentialPacingMaxWaitMs = 1_100;
+// Node fires a timer longer than 2^31-1 ms (~24.8 days) after 1 ms; a wait for next month's quota re-checks every 6 hours.
+const continuationDelayMs = (milliseconds: number): number => Math.min(6 * 60 * 60_000, Math.max(250, milliseconds));
 const amapDistrictRadiusMeters = 50_000;
 const amapTownshipRadiusMeters = 5_000;
 // County-level cities without districts appear in AreaCity as `<city adcode>000` pseudo-districts; AMap uses the city adcode.
@@ -606,7 +608,7 @@ export class ChinaDataService {
         }
         void this.scheduleContinuation().catch(() => this.markSchedulingFailure());
       });
-    }, Math.max(250, dueAt - Date.now()));
+    }, continuationDelayMs(dueAt - Date.now()));
     this.continuationTimer.unref?.();
   }
 
@@ -1127,7 +1129,7 @@ export class ChinaDataService {
         }
         void this.scheduleContinuation().catch(() => this.markSchedulingFailure());
       });
-    }, Math.max(250, dueAt.getTime() - Date.now()));
+    }, continuationDelayMs(dueAt.getTime() - Date.now()));
     this.continuationTimer.unref?.();
   }
 

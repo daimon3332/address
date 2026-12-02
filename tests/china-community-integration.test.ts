@@ -629,6 +629,27 @@ describe('China community storage integration', () => {
     }
   });
 
+  it('waits for a credential a month away without firing immediately', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(new Date('2026-08-01T00:00:00.000Z'));
+    try {
+      const id = await control.addCredential({ provider: 'amap', label: 'monthly-key', secret: 'monthly-key-secret' });
+      await control.reportCredential(id, 'qps', { retryAt: '2026-08-31T00:00:00.000Z' });
+      const service = new ChinaDataService(addressDb, control);
+      const start = vi.fn(async () => 'run-after-reset');
+      (service as unknown as { start: typeof start }).start = start;
+      await service.wake(0);
+      expect(await service.status()).toMatchObject({ nextAttemptAt: '2026-08-31T00:00:00.000Z' });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(start).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(6 * 60 * 60_000);
+      expect(start).toHaveBeenCalledOnce();
+      await service.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('tries every available key until a later key succeeds', async () => {
     const keys = ['key-1', 'key-2', 'key-3', 'key-4'];
     for (const key of keys) await control.addCredential({ provider: 'amap', label: key, secret: key, qpsLimit: 100 });
