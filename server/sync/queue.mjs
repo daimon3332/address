@@ -41,7 +41,7 @@ const executionCapabilityRevisions = Object.freeze({
 // successfully checked sources remain terminal.
 const adapterExecutionCapabilityRevisions = Object.freeze({
   'korea-kapt': { materialize: 'korea-kapt-bridge-v3' },
-  'google-residential-enrichment': { discover: 'google-checkpoint-discovery-v5-legacy-raw-url' },
+  'google-residential-enrichment': { discover: 'google-checkpoint-discovery-v7-revalidate-expired' },
   geofabrik: { discover: 'geofabrik-redirect-resolver-v3-dated-probe' }
 });
 // Countries whose synchronization consumes a metered provider quota. A shard

@@ -20,6 +20,10 @@ const historyItem = (overrides: Record<string, unknown> = {}) => ({
 }) as Parameters<typeof syncHistoryGoalChange>[0];
 
 describe('sync history presentation', () => {
+  it.each([['SYNC_SOURCE_NOT_EXECUTED', '未执行'], ['SYNC_SOURCE_SKIPPED', '已跳过']])('does not report %s as a failure', (errorCode, label) => {
+    expect(syncHistoryResultDetail(historyItem({ status: 'cancelled', errorCode }), 'zh-CN')).toBe(label);
+  });
+
   it('does not invent negative goal changes for a running task without a final snapshot', () => {
     const item = historyItem({ beforeGoals: goals(146, 64), afterGoals: null });
     expect(syncHistoryGoalChange(item, 'zh-CN')).toBe('');

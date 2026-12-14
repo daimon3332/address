@@ -1,7 +1,7 @@
 import { storedAddressPoolV2RowIsPublishable } from '../api/repositories/address-pool-v2';
 import { countries } from '../../src/domain/countries';
 import { refreshResidentialCoverage } from './residential-coverage.mjs';
-import { activePoolCountries, addressPublicationSqlClause, refreshAddressGenerationIndex } from './generation-index.mjs';
+import { activePoolCountries, addressPublicationSqlClause, ranksNeedRenumbering, refreshAddressGenerationIndex } from './generation-index.mjs';
 
 const PUBLICATION_VALIDATION_REVISION = 'address-reader-v7-implausible-phrases';
 
@@ -95,19 +95,56 @@ export const adjustCountryCounts = async (database, countryCode, delta, checkedA
   if (!state.meta.changes || !coverage) await refreshCountryCounts(database, countryCode, checkedAt, { useGenerationIndex: true });
 };
 
-// Each country is reconciled on its own so one large country cannot push a whole-pool scan past the statement timeout.
-export const reconcilePublishedPoolProjections = async (database, checkedAt = new Date().toISOString()) => {
+const generationRevision = (db, code) => db.prepare('SELECT version FROM address_pool_revisions WHERE kind=?')
+  .bind(`generation:${code}`).first('version');
+
+// A bounded page of active ids drives both checks. Never carry a partial count into a new generation.
+export const scanPublishedCountry = async (db, code, revision, closing, limit = 5000) => {
+  const key = `projection-v2:${code}`;
+  const previous = JSON.parse(await db.prepare('SELECT value_json FROM translation_backfill_progress WHERE key=?')
+    .bind(key).first('value_json') || '{}');
+  if (previous.revision === revision && Date.now() - Date.parse(previous.completedAt) < 86_400_000) return null;
+  const state = previous.revision === revision && previous.cursor && !previous.completedAt
+    ? previous : { revision, cursor: '', total: 0, residential: 0, mismatched: 0 };
+  const save = () => db.prepare(`INSERT INTO translation_backfill_progress(key,value_json,updated_at) VALUES (?,?,?)
+    ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at`)
+    .bind(key, JSON.stringify(state), new Date().toISOString()).run();
+  while (!closing()) {
+    const page = await db.prepare(`WITH ids AS MATERIALIZED (
+        SELECT id FROM address_pool WHERE country_code=? AND active=1 AND id>? ORDER BY id LIMIT ?
+      ), facts AS MATERIALIZED (
+        SELECT runtime.id,CASE WHEN runtime.property_type IN ('residential','apartment') AND runtime.residential_evidence=1 THEN 1 ELSE 0 END AS ready
+        FROM ids JOIN address_pool_runtime runtime ON runtime.id=ids.id WHERE runtime.country_code=? AND ${addressPublicationSqlClause('runtime.')}
+      ) SELECT (SELECT MAX(id) FROM ids) AS cursor,COUNT(*) AS total,SUM(facts.ready) AS residential,
+          COUNT(*) FILTER (WHERE g.address_id IS NULL OR g.residential_ready<>facts.ready OR g.country_rank IS NULL
+            OR (facts.ready=1 AND g.residential_rank IS NULL)) AS mismatched
+        FROM facts LEFT JOIN address_generation_index g ON g.address_id=facts.id AND g.country_code=? AND g.active=1`)
+      .bind(code, state.cursor, limit, code, code).first();
+    if (await generationRevision(db, code) !== revision) return null;
+    if (!page.cursor) return { ...state, complete: async () => { state.completedAt = new Date().toISOString(); await save(); } };
+    state.cursor = page.cursor;
+    for (const field of ['total', 'residential', 'mismatched']) state[field] += Number(page[field] || 0);
+    await save();
+  }
+  return null;
+};
+
+export const reconcilePublishedPoolProjections = async (database, checkedAt = new Date().toISOString(), { closing } = {}) => {
   const countries = (await database.prepare(`SELECT country_code FROM sync_country_policies
     WHERE country_code<>'CN' ORDER BY country_code`).all()).results;
   const populated = await activePoolCountries(database);
   const reconciled = [];
   const failed = [];
   for (const { country_code: countryCode } of countries) {
+    if (closing?.()) break;
     try {
-      const published = !populated.has(countryCode) ? null : await database.prepare(`SELECT COUNT(DISTINCT id) AS total,
+      const revision = closing ? await generationRevision(database, countryCode) : null;
+      const published = closing ? await scanPublishedCountry(database, countryCode, revision, closing)
+        : !populated.has(countryCode) ? null : await database.prepare(`SELECT COUNT(DISTINCT id) AS total,
           COUNT(DISTINCT id) FILTER (WHERE property_type IN ('residential','apartment') AND residential_evidence=1) AS residential
         FROM address_pool_runtime WHERE country_code=? AND ${addressPublicationSqlClause()}`).bind(countryCode).first();
-      const indexed = await database.prepare(`SELECT COUNT(*) AS total,SUM(residential_ready) AS residential
+      if (closing && !published) continue;
+      const indexed = await database.prepare(`SELECT COUNT(*) AS total,SUM(residential_ready) AS residential,MAX(country_rank) AS maximum_rank
         FROM address_generation_index WHERE country_code=? AND active=1`).bind(countryCode).first();
       const coverage = await database.prepare(`SELECT total_count,residential_count FROM admin_coverage_stats
         WHERE node_key=? AND level=0`).bind(countryCode).first();
@@ -115,13 +152,17 @@ export const reconcilePublishedPoolProjections = async (database, checkedAt = ne
         WHERE country_code=?`).bind(countryCode).first();
       const total = Number(published?.total || 0);
       const residential = Number(published?.residential || 0);
-      if ([indexed?.total, coverage?.total_count, state?.address_count].every((value) => Number(value || 0) === total)
-        && [indexed?.residential, coverage?.residential_count, state?.residential_count]
-          .every((value) => Number(value || 0) === residential)) continue;
-      await refreshAddressGenerationIndex(database, countryCode);
-      await refreshResidentialCoverage(database, countryCode, checkedAt);
-      await refreshCountryCounts(database, countryCode, checkedAt);
-      reconciled.push(countryCode);
+      if (closing && (closing() || await generationRevision(database, countryCode) !== revision)) continue;
+      const staleIndex = published?.mismatched || Number(indexed?.total || 0) !== total
+        || Number(indexed?.residential || 0) !== residential || ranksNeedRenumbering(indexed?.maximum_rank, total);
+      if (staleIndex || Number(coverage?.total_count || 0) !== total || Number(state?.address_count || 0) !== total
+        || Number(coverage?.residential_count || 0) !== residential || Number(state?.residential_count || 0) !== residential) {
+        if (staleIndex) await refreshAddressGenerationIndex(database, countryCode);
+        await refreshResidentialCoverage(database, countryCode, checkedAt);
+        await refreshCountryCounts(database, countryCode, checkedAt, { useGenerationIndex: true });
+        reconciled.push(countryCode);
+      }
+      await published?.complete?.();
     } catch (error) {
       failed.push(`${countryCode}:${error?.code || error?.message || error}`);
     }

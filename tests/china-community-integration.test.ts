@@ -849,12 +849,15 @@ describe('China community storage integration', () => {
     expect(await pickChinaCommunityAddress(addressDb, {}, 'strict-mainland')).toBeUndefined();
   });
 
-  it('publishes China block identifiers but rejects mixed-language names and streets', async () => {
+  it('publishes China block identifiers but rejects standalone numbers and mixed-language fields', async () => {
     const now = new Date().toISOString();
     const rows = [
       ['mixed-name', 'OASIS绿洲', '文昌街8号'],
       ['mixed-street', '长林花园', '六O南大道109号'],
-      ['block-label', '学府悦园F组团', '崇贤路1号']
+      ['courtyard-number', '12号院', '文昌街8号'],
+      ['building-number', '12号楼', '文昌街8号'],
+      ['just-number', '123', '文昌街8号'],
+      ['block-label', '12号院花园F组团', '崇贤路1号']
     ];
     for (const [id, name, providerAddress] of rows) {
       await addressDb.prepare(`INSERT INTO cn_communities_v2(id,canonical_name,normalized_name,province,city,district,township,
@@ -871,7 +874,7 @@ describe('China community storage integration', () => {
 
     expect(await countChinaCommunities(addressDb)).toBe(1);
     expect(await pickChinaCommunityAddress(addressDb, {}, 'strict-native-language'))
-      .toMatchObject({ components: { buildingName: '学府悦园F组团', street: '崇贤路' } });
+      .toMatchObject({ components: { buildingName: '12号院花园F组团', street: '崇贤路' } });
   });
 
   it('publishes one strict Amap record without treating duplicate POIs as cross-provider evidence', async () => {

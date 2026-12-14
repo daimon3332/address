@@ -122,7 +122,6 @@ cleanup_release_artifacts() {
       docker image rm "$image" >/dev/null || true
     fi
   done < <(docker images --format '{{.Repository}}:{{.Tag}}' | awk -v prefix="$repository:" 'index($0, prefix) == 1')
-  docker builder prune -f --filter until=24h >/dev/null || true
 }
 
 verify_slot() {

@@ -446,6 +446,8 @@ const syncErrorKind = (code: string, message: string): keyof typeof syncHistoryB
 };
 export const syncHistoryResultDetail = (item: SyncHistoryItem, locale: AdminLocale): string => {
   const text = syncHistoryText[locale];
+  if (item.status === 'cancelled' && item.errorCode === 'SYNC_SOURCE_NOT_EXECUTED') return text.cancelled;
+  if (item.status === 'cancelled' && item.errorCode === 'SYNC_SOURCE_SKIPPED') return text.skipped;
   if (item.errorMessage || item.errorCode) {
     const kept = item.status === 'failed' && (item.netGrowth || 0) > 0 ? interpolate(text.keptRows, { count: '+' + item.netGrowth!.toLocaleString(locale) }) : '';
     const phase = text.phases[item.failurePhase as keyof typeof text.phases] || '';

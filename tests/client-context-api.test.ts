@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
+import { unpackDbIp } from '../server/api/services/db-ip';
 import app from '../server/api/index';
 import { lookupManualIpContext } from '../server/api/services/ip-geolocation';
 
@@ -131,6 +134,21 @@ describe('self-hosted client context API', () => {
     expect(data).toMatchObject({ country: 'HK', regionCode: 'HK', latitude: 22.276022, longitude: 114.1751471 });
   });
 
+  it('checks the DB-IP digest against the unpacked MMDB, never the compressed transfer', async () => {
+    const data = Buffer.from('synthetic city database');
+    const gzip = gzipSync(data);
+    await expect(unpackDbIp(gzip, createHash('sha1').update(data).digest('hex'))).resolves.toEqual(data);
+    await expect(unpackDbIp(gzip, createHash('sha1').update(gzip).digest('hex'))).rejects.toThrow('checksum mismatch');
+  });
+
+  it('does not dispatch an IP to either online provider on a local hit', async () => {
+    const external = vi.fn(async () => new Response(null, { status: 429 }));
+    const context = await lookupManualIpContext('8.8.8.8', undefined, external, undefined,
+      () => ({ country: 'US', city: 'Fixture', latitude: 35, longitude: -120 }));
+    expect(context).toMatchObject({ country: 'US', city: 'Fixture', latitude: 35 });
+    expect(external).not.toHaveBeenCalled();
+  });
+
   it('returns structured errors for invalid input and a disabled lookup endpoint', async () => {
     const invalid = await app.request('/api/v1/client-context?ip=not-an-ip', {}, { ALLOWED_ORIGIN: '*' });
     const unavailable = await app.request('/api/v1/client-context?ip=198.51.100.7', {}, {
@@ -143,10 +161,10 @@ describe('self-hosted client context API', () => {
     await expect(unavailable.json()).resolves.toMatchObject({ error: { code: 'IP_DATABASE_UNAVAILABLE' } });
   });
 
-  it('generates from the nearest local PostgreSQL row for 162.141.137.231', async () => {
+  it.each(['', '&district=old', '&cityId=cn-city-1234', '&districtId=old'])('generates from the nearest local PostgreSQL row regardless of stale filters %s', async (filters) => {
     vi.stubGlobal('fetch', vi.fn(async () => hongKongLookup()));
     const response = await app.request(
-      '/api/v1/generate?mode=ip-region&ip=162.141.137.231&residential=true&seed=hk-nearby&requestId=hk-nearby',
+      `/api/v1/generate?mode=ip-region&ip=162.141.137.231&residential=true&seed=hk-nearby&requestId=hk-nearby${filters}`,
       {},
       { ALLOWED_ORIGIN: '*', ADDRESS_DB: addressDb, OVERPASS_MOCK: JSON.stringify({ elements: [] }) }
     );

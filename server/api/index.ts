@@ -582,19 +582,20 @@ app.get('/api/v1/generate', async (context) => {
   const strategy = strategyQuery === 'instant' ? 'instant' : 'random';
   const requestId = context.req.query('requestId') || crypto.randomUUID();
   const mode = ipRegionMode ? 'ip-region' : residential ? 'residential' : 'address';
-  const cityId = context.req.query('cityId') || undefined;
+  const cityId = ipRegionMode ? undefined : context.req.query('cityId') || undefined;
   const cityFromId = decodeSyntheticCityId(cityId);
   if (cityId?.startsWith(CN_SYNTHETIC_CITY_PREFIX) && (!cityFromId || countryCode !== 'CN'
     || (context.req.query('city') && context.req.query('city')!.trim() !== cityFromId))) {
     throw new DomainError('INVALID_LOCATION', 'The selected city ID does not match the requested location.', 400);
   }
-  const districtId = context.req.query('districtId') || undefined;
+  const districtId = ipRegionMode ? undefined : context.req.query('districtId') || undefined;
   const districtFromId = decodeSyntheticDistrict(districtId);
   if (districtId && (!districtFromId || countryCode !== 'CN')) {
     throw new DomainError('INVALID_LOCATION', 'The selected district ID is not present in the location catalog.', 400);
   }
-  const requestedFilters: AddressFilters = {
-    q: context.req.query('q') || undefined,
+  const q = context.req.query('q') || undefined;
+  const filters: AddressFilters = ipRegionMode ? { q } : {
+    q,
     region: context.req.query('region') || districtFromId?.province,
     regionId: context.req.query('regionId') || undefined,
     city: context.req.query('city') || cityFromId || districtFromId?.city,
@@ -604,10 +605,9 @@ app.get('/api/v1/generate', async (context) => {
     postcode: context.req.query('postcode') || undefined,
     postcodeId: context.req.query('postcodeId') || undefined
   };
-  if ((requestedFilters.district || requestedFilters.districtId) && !country.addressSchema.filters.includes('district')) {
+  if ((filters.district || filters.districtId) && !country.addressSchema.filters.includes('district')) {
     throw new DomainError('INVALID_LOCATION', `District filtering is not supported for ${countryCode}.`, 400);
   }
-  const filters: AddressFilters = ipRegionMode ? { q: requestedFilters.q } : requestedFilters;
 
   const hasLocationFilter = Boolean(
     filters.region || filters.regionId || filters.city || filters.cityId

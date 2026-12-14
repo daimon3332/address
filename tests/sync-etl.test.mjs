@@ -1431,7 +1431,12 @@ describe('Google residential source adapter', () => {
     const options = { cacheDir, maxRecords: 3, perLocality: 3, maxBytes: 1024, retainRaw: false };
     const first = await adapters.materialize(shard, discovery, options);
     expect(first).toMatchObject({ sourceComplete: false, metrics: { processedCount: 1, acceptedCount: 2, requestCount: 2 } });
-    const final = await adapters.materialize(shard, discovery, options);
+    await createSyncArtifactCleanup({ cacheDir, staleMs: 0 }).runOnce();
+    const pinned = resolve(dirname(first.file), 'source.osm.pbf');
+    expect(await readFile(pinned, 'utf8')).toBe('pbf');
+    const resumed = await adapters.discover(shard, { cacheDir });
+    expect(resumed).toMatchObject({ pinned: true, estimateMethod: 'resumable-checkpoint' });
+    const final = await adapters.materialize(shard, resumed, { ...options, maxRecords: 4, perLocality: 4 });
     expect(final).toMatchObject({ sourceComplete: true, metrics: { processedCount: 2, acceptedCount: 3,
       requestCount: 4, runRequestCount: 2, duplicateCount: 1 } });
     expect(new Set(requested).size).toBe(2);
@@ -1550,6 +1555,85 @@ describe('Google residential source adapter', () => {
     await expect(adapters.discover(shard, { cacheDir })).resolves.toMatchObject({
       dataUrl: latestUrl, rawVersion, sourceBytes: rawContent.byteLength, estimateMethod: 'resumable-checkpoint'
     });
+  });
+
+  it.each(['pbf', 'bad'])('checks the original digest before resuming an expired Google raw file (%s)', async (body) => {
+    const cacheDir = resolve('.data-cache', `google-archive-${randomUUID()}`);
+    directories.push(cacheDir);
+    const shard = { id: 'google-residential-enrichment-th', countryCode: 'TH', extractId: 'thailand',
+      source: { adapter: 'google-residential-enrichment' } };
+    const version = sourceAdapterRevisions[shard.source.adapter];
+    const rawVersion = '2026-08-31-original';
+    const stateId = createHash('sha256').update(`${version}\u001f${rawVersion}\u001fm3-p3`).digest('hex').slice(0, 20);
+    const dir = resolve(cacheDir, 'raw', `${shard.id}-state-${stateId}`);
+    const progress = JSON.stringify({ schemaVersion: 2, version, rawVersion, nextIndex: 1, accepted: 1,
+      sourceChecksum: createHash('sha256').update('pbf').digest('hex') });
+    const candidate = '{"source_record_id":"way/1","id":"way/1"}\n';
+    await mkdir(dir, { recursive: true });
+    await writeFile(resolve(dir, 'progress.json'), progress);
+    await writeFile(resolve(dir, 'candidates.jsonl'), candidate);
+    await writeFile(resolve(dir, 'seeds.jsonl'), '{}\n');
+    const latest = 'https://download.geofabrik.de/asia/thailand-latest.osm.pbf';
+    const archived = latest.replace('latest', '260830');
+    const adapters = createSourceAdapters({ fetchImpl: async (url, init) => {
+      if (url.endsWith('index-v1-nogeom.json')) return Response.json({ features: [{ properties: { id: 'thailand', urls: { pbf: latest } } }] });
+      if (url !== archived) return new Response(null, { status: 404 });
+      if (init.method === 'HEAD') return new Response(null, { headers: { 'content-length': '3', etag: 'original', 'last-modified': 'Mon, 31 Aug 2026 01:00:00 GMT' } });
+      return new Response(body);
+    } });
+    const discovery = await adapters.discover(shard, { cacheDir });
+    expect(discovery).toMatchObject({ dataUrl: archived, rawVersion, sourceBytes: 3 });
+    const result = adapters.materialize(shard, discovery, { cacheDir, maxBytes: 100, maxRecords: 3, perLocality: 3 });
+    if (body === 'pbf') {
+      const final = await result;
+      expect(await readFile(final.file, 'utf8')).toBe(candidate);
+    } else {
+      await expect(result).rejects.toMatchObject({ code: 'SOURCE_STATE_INVALID' });
+      expect(await readFile(resolve(dir, 'progress.json'), 'utf8')).toBe(progress);
+      expect(await readFile(resolve(dir, 'candidates.jsonl'), 'utf8')).toBe(candidate);
+    }
+  });
+
+  it('revalidates an expired Google snapshot separately before starting a new seed sequence', async () => {
+    const cacheDir = resolve('.data-cache', `google-rollover-${randomUUID()}`);
+    directories.push(cacheDir);
+    const shard = { id: 'google-residential-enrichment-ng', countryCode: 'NG', extractId: 'nigeria',
+      source: { adapter: 'google-residential-enrichment', maxRequestsPerRun: 2, minimumPilotAccepted: 1 } };
+    const rawVersion = '2026-10-31-old';
+    const root = resolve(cacheDir, 'raw', `${shard.id}-state-${'a'.repeat(20)}`);
+    const seed = { id: 'way/1', match_level: 'street', latitude: 6.5, longitude: 3.4 };
+    const old = JSON.stringify({ id: 'google:old', source_record_id: 'google:old', source_record_provider: 'google',
+      property_type: 'unknown', match_level: 'street', street: 'Old Street', latitude: 6.5, longitude: 3.4 }) + '\n';
+    await mkdir(root, { recursive: true });
+    await writeFile(resolve(root, 'seeds.jsonl'), JSON.stringify(seed) + '\n');
+    await writeFile(resolve(root, 'candidates.jsonl'), old);
+    await writeFile(resolve(root, 'progress.json'), JSON.stringify({ schemaVersion: 2, rawVersion, version: sourceAdapterRevisions[shard.source.adapter],
+      sourceChecksum: 'a'.repeat(64), nextIndex: 1, accepted: 1 }));
+    const latest = 'https://download.geofabrik.de/africa/nigeria-latest.osm.pbf';
+    const requested = [];
+    let status = 503;
+    const adapters = createSourceAdapters({ fetchImpl: async (url, init) => {
+      if (url.endsWith('index-v1-nogeom.json')) return Response.json({ features: [{ properties: { id: 'nigeria', urls: { pbf: latest } } }] });
+      if (url !== latest) return new Response(null, { status });
+      if (init.method === 'HEAD') return new Response(null, { headers: { 'content-length': '3', etag: 'new', 'last-modified': 'Mon, 14 Dec 2026 00:00:00 GMT' } });
+      return new Response('pbf');
+    }, execute: async ({ args }) => writeFile(args[args.indexOf('--output') + 1], [seed, { ...seed, id: 'way/2', latitude: 6.6 }].map(s => JSON.stringify(s)).join('\n')),
+    credentialBrokerClient: { request: async (_, parameters) => { requested.push(parameters.latitude); return { results: [] }; } } });
+    const options = { cacheDir, maxRecords: 3, perLocality: 3, maxBytes: 1024 };
+    await expect(adapters.discover(shard, options)).rejects.toThrow();
+    status = 404;
+    const recovery = await adapters.discover(shard, options);
+    const previous = await adapters.materialize(shard, recovery, options);
+    expect(previous.sourceComplete).toBe(false);
+    expect(await readFile(previous.file, 'utf8')).toBe(old);
+    expect(requested).toEqual([]);
+    expect((await adapters.discover(shard, options)).rawVersion).toBe(rawVersion);
+    await previous.afterImport();
+    const fresh = await adapters.discover(shard, options);
+    expect(fresh.rawVersion).toBe('2026-12-14-new');
+    await adapters.materialize(shard, fresh, options);
+    expect(requested).toEqual([6.6]);
+    expect(await readFile(resolve(root, 'candidates.jsonl'), 'utf8')).toBe(old);
   });
 
   it('fails closed when a valid Google checkpoint has lost its raw source file', async () => {

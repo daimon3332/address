@@ -171,6 +171,14 @@ describe('country address quality gate', () => {
     expect(normalizeAddressFacts('US', { ...base, buildingName: '3' })).not.toHaveProperty('buildingName');
   });
 
+  it('preserves Chinese community names starting with digits but not bare building numbers', () => {
+    const check = (buildingName) => validateAddressQuality({ countryCode: 'CN', components: {
+      admin1: '江苏省', locality: '南京市', district: '鼓楼区', postcode: '210000', buildingName
+    } });
+    expect(check('123测试小区')).toMatchObject({ valid: true, components: { buildingName: '123测试小区' } });
+    for (const name of ['123', '123A', '123号楼', '5栋2单元']) expect(check(name).valid).toBe(false);
+  });
+
   it.each([
     ['JP', { ...base, admin1: '東京都', locality: '東京都', district: '西新宿', street: '西新宿二丁目', postcode: '100-0001' }, 'duplicate_admin1_locality'],
     ['JP', { ...base, admin1: 'Tokyo', locality: 'Shinjuku', district: 'Nishi', postcode: '100-0001' }, 'invalid_japanese_script'],

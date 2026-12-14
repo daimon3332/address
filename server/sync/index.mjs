@@ -12,7 +12,7 @@ import { startDailyScheduler } from './scheduler.mjs';
 import { createSourceAdapters, loadSourceCatalog } from './source-adapters.mjs';
 import { ensureAddressPolicies } from './address-policy.mjs';
 import { reconcilePublishedPoolProjections, validatePublishedPoolBatch } from '../database/published-pool.mjs';
-import { refreshStaleAddressGenerationIndexes } from '../database/generation-index.mjs';
+import { backfillRegionTotals } from '../database/generation-index.mjs';
 import { refreshIndexedResidentialCoverage } from '../database/residential-coverage.mjs';
 import { refreshAddressCoverage } from '../control/coverage';
 import { runPostcodeInference } from './postcode-inference.mjs';
@@ -252,20 +252,14 @@ export const createSyncRuntime = async ({
         try { await vacuumAddressTables(client); } finally { client.release(); }
       }
     });
-    // A full recount of every country takes hours on a large pool, so restarts within a day skip it; publication and
-    // backfill keep the projections current in between.
-    await startupStep('projection reconciliation', async () => {
-      const key = 'projection-reconciliation';
-      const last = JSON.parse(await database.prepare('SELECT value_json FROM translation_backfill_progress WHERE key=?')
-        .bind(key).first('value_json') || '{}');
-      if (Date.now() - Date.parse(last.checkedAt || 0) < 24 * 60 * 60_000) return;
-      const reconciled = await reconcilePublishedPoolProjections(database);
-      const checkedAt = new Date().toISOString();
-      await database.prepare(`INSERT INTO translation_backfill_progress(key,value_json,updated_at) VALUES (?,?,?)
-        ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at`)
-        .bind(key, JSON.stringify({ checkedAt, reconciled }), checkedAt).run();
+    await startupStep('region summaries', async () => {
+      const countries = await database.prepare("SELECT country_code FROM sync_country_policies WHERE enabled=1 AND country_code<>'CN' ORDER BY country_code").all();
+      for (const { country_code: code } of countries.results) {
+        if (closing) break;
+        await startupStep(`region totals ${code}`, () => backfillRegionTotals(database, code));
+      }
     });
-    await startupStep('generation index refresh', () => refreshStaleAddressGenerationIndexes(database));
+    await startupStep('projection reconciliation', () => reconcilePublishedPoolProjections(database, now().toISOString(), { closing: () => closing }));
     await startupStep('residential coverage', () => refreshIndexedResidentialCoverage(database, undefined, { skipLocked: true }));
     await startupStep('address coverage', () => refreshAddressCoverage(database, { useGenerationIndex: true }));
     console.log(JSON.stringify({ event: 'startup_coverage_ready', at: new Date().toISOString() }));

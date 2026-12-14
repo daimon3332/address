@@ -49,6 +49,9 @@ export const chinaCommunityPublicationClause = (alias = 'community'): string => 
   `(${alias}.postcode ~ '^[0-9]{6}$' OR NOT EXISTS (SELECT 1 FROM catalog_postcodes WHERE country_code='CN'))`,
   `${alias}.provider_address ~ '^([^A-Za-z]|[A-Za-z](区|座|栋|棟|幢|单元|室|号|號|楼|组团|期))*$'`,
   `${alias}.canonical_name ~ '^([^A-Za-z]|[A-Za-z](区|座|栋|棟|幢|单元|室|号|號|楼|组团|期))*$'`,
+  // Match numericBuilding in address-quality: a standalone number is not a community name.
+  `${alias}.canonical_name !~ '^[0-9][0-9A-Za-z./-]*$'`,
+  `${alias}.canonical_name !~ '^(?=[0-9])([0-9A-Za-z./-]+(号楼|号院|单元|号|栋|幢|座|楼|层|室|棟|號))+$'`,
   `${alias}.id IN (SELECT publication_source.community_id FROM cn_community_sources publication_source
     LEFT JOIN cn_ingest_candidates strict_candidate
       ON strict_candidate.provider=publication_source.provider

@@ -499,11 +499,14 @@ export default function App({ locale, apiBaseUrl }: AppProps) {
 
   const paramsFor = (spec: GenerationRequestSpec, requestId: string, strategy: 'instant' | 'random') => {
     const params = new URLSearchParams({
-      requestId, country: spec.country, residential: String(spec.country === 'CN'),
+      requestId, country: spec.country, residential: String(!spec.ipRegion && spec.country === 'CN'),
       seed: randomSeed(), strategy
     });
-    if (spec.ipRegion) params.set('mode', 'ip-region');
     if (spec.ip.trim()) params.set('ip', spec.ip.trim());
+    if (spec.ipRegion) {
+      params.set('mode', 'ip-region');
+      return params;
+    }
     if (spec.region) params.set('region', spec.region);
     if (spec.regionId) params.set('regionId', spec.regionId);
     if (spec.city) params.set('city', spec.city);
@@ -1114,7 +1117,7 @@ export default function App({ locale, apiBaseUrl }: AppProps) {
     street: result && components ? streetValue(result.address.countryCode, components) : undefined,
     completeAddress: presentation?.singleLine,
     locality: components?.postalLocality || components?.locality,
-    district: components?.dependentLocality || components?.district,
+    district: result?.address.countryCode === 'CN' ? components?.district : components?.dependentLocality || components?.district,
     admin1: components?.admin1,
     admin1Code: components?.admin1Code,
     postcode: components?.postcode
@@ -1162,6 +1165,7 @@ export default function App({ locale, apiBaseUrl }: AppProps) {
       <div className="workspace-grid">
         <div className="content-column">
           <section className="ip-region-panel panel">
+            <small><a href="https://db-ip.com/" target="_blank" rel="noreferrer">IP Geolocation by DB-IP</a></small>
             <div className="ip-region-heading"><h2>{t.ipRegionTitle}</h2><div>{ipContext?.publicIp && <span><b>{t.publicIp}</b>{ipContext.publicIp}</span>}{ipLocation && <span><b>{t.detectedRegion}</b>{ipLocation}</span>}</div></div>
             <div className="ip-region-controls">
               <button type="button" onClick={() => void useCurrentIp()} disabled={loading || ipLoading}>{t.currentIp}</button>

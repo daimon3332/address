@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { createReadStream, createWriteStream, existsSync, readFileSync } from 'node:fs';
-import { appendFile, copyFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, copyFile, link, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { Readable } from 'node:stream';
@@ -1181,12 +1181,38 @@ export const createSourceAdapters = ({
     };
   };
 
+  // Geofabrik names the extract by replication day, which can precede its Last-Modified date.
+  const googleCheckpointSource = async (rawRoot, latest, rawVersion) => {
+    const date = Date.parse(rawVersion.slice(0, 10));
+    const urls = [latest];
+    if (Number.isFinite(date) && /-latest\.osm\.pbf$/u.test(latest)) {
+      for (const offset of [0, -1, 1]) {
+        const day = new Date(date + offset * 86_400_000).toISOString().slice(2, 10).replaceAll('-', '');
+        urls.push(latest.replace('-latest.', `-${day}.`));
+      }
+    }
+    for (const dataUrl of urls) {
+      const identity = createHash('sha256').update(`${dataUrl}\u001f${rawVersion}`).digest('hex').slice(0, 16);
+      const sourceBytes = await existingFileSize(resolve(rawRoot, `${identity}-${basename(new URL(dataUrl).pathname)}`));
+      if (sourceBytes > 0) return { dataUrl, sourceBytes };
+    }
+    for (const dataUrl of urls.slice(1)) {
+      const response = await fetchHead(dataUrl, { attempts: 1 });
+      if ([404, 410].includes(response.status)) continue;
+      if (!response.ok) throw sourceStateError('Google residential raw source', new Error(`Archive HTTP ${response.status}`));
+      const modified = Date.parse(response.headers.get('last-modified'));
+      const sourceBytes = headerNumber(response.headers, 'content-length');
+      if (!Number.isFinite(modified) || !(sourceBytes > 0)) throw sourceStateError('Google residential archive metadata');
+      const etag = response.headers.get('etag')?.replaceAll('"', '');
+      const version = new Date(modified).toISOString().slice(0, 10) + (etag ? `-${safeVersion(etag).slice(0, 24)}` : '');
+      if (version === rawVersion) return { dataUrl, sourceBytes };
+    }
+    if (urls.length === 1) throw sourceStateError('Google residential raw source');
+    return null;
+  };
+
   const discoverGoogleResidential = async (shard, options) => {
     requireLicensedSource(shard.source);
-    const index = await geofabrikIndex();
-    const feature = index.features?.find((entry) => entry.properties?.id === shard.extractId);
-    if (!feature?.properties?.urls?.pbf) throw new Error(`Geofabrik extract is missing: ${shard.extractId}`);
-    const dataUrl = await geofabrikPbfUrl(feature.properties.urls.pbf);
     const rawRoot = options?.cacheDir ? resolve(options.cacheDir, 'raw') : null;
     if (rawRoot) {
       const prefix = `${shard.id}-state-`;
@@ -1197,25 +1223,43 @@ export const createSourceAdapters = ({
       for (const entry of entries) {
         if (!entry.isDirectory() || !entry.name.startsWith(prefix)) continue;
         try {
+          if (await existingFileSize(resolve(rawRoot, entry.name, 'revalidated.json'))) continue;
           const progress = await readPersistedJson(resolve(rawRoot, entry.name, 'progress.json'), 'Google residential checkpoint');
           if (progress === undefined) continue;
           if (!progress || typeof progress !== 'object' || Array.isArray(progress)) {
             throw sourceStateError('Google residential checkpoint');
           }
-          if (progress.schemaVersion !== 2 || progress.version !== googleResidentialRevision
-            || !String(progress.rawVersion || '') || !/^[a-f\d]{64}$/u.test(String(progress.sourceChecksum || ''))) continue;
-          // Checkpoints created before dated-extract resolution keyed their raw file by the `-latest` URL.
-          let resumed = null;
-          for (const candidateUrl of [...new Set([dataUrl, feature.properties.urls.pbf])]) {
-            const rawIdentity = createHash('sha256')
-              .update(`${candidateUrl}\u001f${progress.rawVersion}`).digest('hex').slice(0, 16);
-            const sourceBytes = await existingFileSize(resolve(rawRoot, `${rawIdentity}-${basename(new URL(candidateUrl).pathname)}`));
-            if (sourceBytes > 0) { resumed = { dataUrl: candidateUrl, sourceBytes }; break; }
+          if (progress.schemaVersion !== 2 || progress.version !== googleResidentialRevision) continue;
+          if (typeof progress.rawVersion !== 'string' || !progress.rawVersion || !/^[a-f\d]{64}$/u.test(progress.sourceChecksum)) {
+            throw sourceStateError('Google residential checkpoint');
           }
-          if (!resumed) throw sourceStateError('Google residential raw source', new Error('Raw source is missing or empty'));
+          const pinnedBytes = await existingFileSize(resolve(rawRoot, entry.name, 'source.osm.pbf'));
+          let resumed;
+          if (pinnedBytes > 0) {
+            resumed = { sourceBytes: 0, pinned: true };
+          } else {
+            const index = await geofabrikIndex();
+            const latest = index.features?.find((entry) => entry.properties?.id === shard.extractId)?.properties?.urls?.pbf;
+            if (!latest) throw new Error(`Geofabrik extract is missing: ${shard.extractId}`);
+            resumed = await googleCheckpointSource(rawRoot, latest, progress.rawVersion);
+            if (!resumed) {
+              if (!Number.isSafeInteger(progress.nextIndex) || progress.nextIndex < 1 || !Number.isSafeInteger(progress.accepted)
+                || progress.accepted < 0 || !await existingFileSize(resolve(rawRoot, entry.name, 'seeds.jsonl'))) {
+                throw sourceStateError('Google residential recovery checkpoint');
+              }
+              const current = await discoverGeofabrik(shard, { ...options, syncMode: 'probe' });
+              if (!(Date.parse(current.publishedAt) > Date.parse(progress.rawVersion.slice(0, 10))) || current.version === progress.rawVersion) {
+                throw sourceStateError('Google residential replacement version');
+              }
+              return { adapter: 'google-residential-enrichment', version: googleResidentialRevision,
+                rawVersion: progress.rawVersion, checkpointDirectory: entry.name, checkpointChecksum: progress.sourceChecksum,
+                publishedAt: null, sourceBytes: 0, estimateMethod: 'revalidate-expired-checkpoint' };
+            }
+          }
           return {
             adapter: 'google-residential-enrichment', version: googleResidentialRevision,
             rawVersion: progress.rawVersion, publishedAt: null, ...resumed,
+            checkpointDirectory: entry.name, checkpointChecksum: progress.sourceChecksum,
             estimateMethod: 'resumable-checkpoint'
           };
         } catch (error) {
@@ -1958,41 +2002,109 @@ export const createSourceAdapters = ({
     const policyIdentity = normalizedCachePolicyIdentity(options.maxRecords, options.perLocality);
     const normalizedRoot = resolve(options.cacheDir, 'normalized');
     const rawRoot = resolve(options.cacheDir, 'raw');
-    const publishedOutput = resolve(normalizedRoot, `${shard.id}-${version}-${policyIdentity}.jsonl`);
+    const snapshot = mappls ? version : `${version}-${safeVersion(rawVersion)}`;
+    const publishedOutput = resolve(normalizedRoot, `${shard.id}-${snapshot}-${policyIdentity}.jsonl`);
     const completeMarker = `${publishedOutput}.complete`;
     const markerSize = await existingFileSize(completeMarker);
     const cachedSize = await existingFileSize(publishedOutput);
-    if (markerSize > 0 && cachedSize > 0) return { file: publishedOutput, format: 'overture-jsonl', cacheBytes: cachedSize,
+    if (!discovery.checkpointDirectory && markerSize > 0 && cachedSize > 0) return { file: publishedOutput, format: 'overture-jsonl', cacheBytes: cachedSize,
       checksum: await sha256File(publishedOutput), cacheHit: true };
     await Promise.all([mkdir(normalizedRoot, { recursive: true }), mkdir(rawRoot, { recursive: true })]);
     const rawIdentity = createHash('sha256')
       .update(`${discovery.dataUrl}\u001f${rawVersion}`).digest('hex').slice(0, 16);
-    const stateIdentity = createHash('sha256')
-      .update(`${version}\u001f${rawVersion}\u001f${policyIdentity}`).digest('hex').slice(0, 20);
     const statePrefix = `${shard.id}-state-`;
+    // A changed batch budget must not change the ordered seed set underneath an existing cursor.
+    const stateIdentity = discovery.checkpointDirectory
+      ? discovery.checkpointDirectory.slice(statePrefix.length)
+      : createHash('sha256').update(`${version}\u001f${rawVersion}\u001f${policyIdentity}`).digest('hex').slice(0, 20);
+    if (!/^[a-f\d]{20}$/u.test(stateIdentity) || (discovery.checkpointDirectory && !discovery.checkpointDirectory.startsWith(statePrefix))) {
+      throw sourceStateError('Google residential checkpoint directory');
+    }
     const stateDirectory = resolve(rawRoot, `${statePrefix}${stateIdentity}`);
     const seeds = resolve(stateDirectory, 'seeds.jsonl');
     const coverageTargets = resolve(stateDirectory, 'coverage-targets.json');
     const progressFile = resolve(stateDirectory, 'progress.json');
     const output = resolve(stateDirectory, 'candidates.jsonl');
-    const raw = resolve(rawRoot, `${rawIdentity}-${basename(new URL(discovery.dataUrl).pathname)}`);
+    if (discovery.checkpointDirectory && !(await existingFileSize(seeds))) {
+      throw sourceStateError('Google residential checkpoint seeds');
+    }
+    if (discovery.estimateMethod === 'revalidate-expired-checkpoint') {
+      const saved = await readPersistedJson(progressFile, 'Google residential recovery checkpoint');
+      if (saved?.sourceChecksum !== discovery.checkpointChecksum || saved.rawVersion !== rawVersion || saved.version !== version) {
+        throw sourceStateError('Google residential recovery checkpoint');
+      }
+      const previousSeeds = (await readFile(seeds, 'utf8')).split(/\r?\n/u).filter(Boolean);
+      if (previousSeeds.length < saved.nextIndex) throw sourceStateError('Google residential recovery seeds');
+      const completedSeeds = previousSeeds.slice(0, saved.nextIndex);
+      const buildings = new Set(completedSeeds.map(line => JSON.parse(line).building_id).filter(Boolean));
+      const lines = saved.accepted ? (await readFile(output, 'utf8')).split(/\r?\n/u).filter(Boolean).slice(0, saved.accepted) : [];
+      const seen = new Set();
+      for (const line of lines) {
+        const record = JSON.parse(line);
+        if (!record.source_record_id || seen.has(record.source_record_id) || record.source_record_provider !== 'google'
+          || (['residential', 'apartment'].includes(record.property_type)
+            && (record.residential_source_provider !== 'osm' || !buildings.has(record.residential_building_id)))) {
+          throw sourceStateError('Google residential recovery evidence');
+        }
+        seen.add(record.source_record_id);
+      }
+      if (lines.length !== saved.accepted) throw sourceStateError('Google residential recovery candidates');
+      // A crash may have appended candidates beyond the committed cursor. Keep the original files untouched.
+      const file = resolve(stateDirectory, 'revalidate.jsonl');
+      await writeFile(file, lines.length ? `${lines.join('\n')}\n` : '');
+      const checksum = await sha256File(file);
+      const marker = resolve(stateDirectory, 'revalidated.json');
+      return { file: lines.length ? file : null, checksum, sourceChecksum: saved.sourceChecksum, cacheBytes: await existingFileSize(file),
+        format: 'overture-jsonl', snapshotMode: 'merge', sourceComplete: false, checkpointStage: 'materialize',
+        checkpointToken: `revalidated:${stateIdentity}`, metrics: { recoveredCandidates: lines.length },
+        afterImport: async () => {
+          const temporary = `${marker}.${process.pid}.tmp`;
+          await writeFile(temporary, JSON.stringify({ rawVersion, checksum, nextIndex: saved.nextIndex }));
+          await rename(temporary, marker);
+        } };
+    }
+    const pinned = resolve(stateDirectory, 'source.osm.pbf');
+    const usePinned = !mappls && (await existingFileSize(pinned)) > 0;
+    if (discovery.pinned && !usePinned) throw sourceStateError('Google residential raw source');
+    const raw = usePinned ? pinned : resolve(rawRoot, `${rawIdentity}-${basename(new URL(discovery.dataUrl).pathname)}`);
     const boundary = `${raw}.${shard.id}.boundary.geojson`;
     const excludeBoundaries = (discovery.excludeBoundaryUrls || []).map((_, index) => `${raw}.${shard.id}.exclude-${index}.geojson`);
+    const completedSeeds = new Set();
     for (const entry of await readdir(rawRoot, { withFileTypes: true })) {
-      if (entry.isDirectory() && entry.name.startsWith(statePrefix) && entry.name !== basename(stateDirectory)) {
-        await rm(resolve(rawRoot, entry.name), { recursive: true, force: true });
+      if (!entry.isDirectory() || !entry.name.startsWith(statePrefix) || entry.name === basename(stateDirectory)) continue;
+      const previous = resolve(rawRoot, entry.name);
+      if (mappls) {
+        if (!discovery.checkpointDirectory) await rm(previous, { recursive: true, force: true });
+        continue;
       }
+      const marker = await readPersistedJson(resolve(previous, 'revalidated.json'), 'Google residential rollover');
+      if (!marker) {
+        const files = await readdir(previous);
+        if (files.length === 1 && files[0] === 'progress.json') {
+          const obsolete = await readPersistedJson(resolve(previous, 'progress.json'), 'Google residential checkpoint');
+          if (obsolete && !Object.keys(obsolete).length) await rm(previous, { recursive: true });
+        }
+        continue;
+      }
+      const oldSeeds = (await readFile(resolve(previous, 'seeds.jsonl'), 'utf8')).split(/\r?\n/u).filter(Boolean);
+      for (const line of oldSeeds.slice(0, marker.nextIndex)) completedSeeds.add(line);
     }
-    await verifiedGeofabrikDownload(discovery.dataUrl, raw, {
-      expectedBytes: discovery.sourceBytes, maxBytes: options.maxBytes
-    });
+    if (!usePinned) {
+      // Resume against the recorded SHA-256, not the current -latest MD5.
+      const downloadRaw = discovery.checkpointDirectory ? sharedDownload : verifiedGeofabrikDownload;
+      await downloadRaw(discovery.dataUrl, raw, { expectedBytes: discovery.sourceBytes, maxBytes: options.maxBytes });
+    }
     const sourceChecksum = await sha256File(raw);
+    if (discovery.checkpointChecksum && discovery.checkpointChecksum !== sourceChecksum) {
+      throw sourceStateError('Google residential raw source checksum');
+    }
     await mkdir(stateDirectory, { recursive: true });
     let progress = {
       schemaVersion: 2, version, rawVersion, sourceChecksum,
       nextIndex: 0, accepted: 0, requested: 0, rejected: 0, duplicates: 0, rejectionReasons: {}
     };
     const saved = await readPersistedJson(progressFile, 'Google residential progress');
+    if (discovery.checkpointDirectory && saved === undefined) throw sourceStateError('Google residential progress');
     if (saved !== undefined) {
       if (!saved || typeof saved !== 'object' || Array.isArray(saved)) throw sourceStateError('Google residential progress');
       const compatible = saved.schemaVersion === 2 && saved.version === version
@@ -2005,6 +2117,7 @@ export const createSourceAdapters = ({
       if (compatible) progress = {
         ...progress,
         nextIndex: saved.nextIndex,
+        skippedSeeds: saved.skippedSeeds || 0,
         accepted: saved.accepted,
         requested: Number.isSafeInteger(saved.requested) ? saved.requested : saved.nextIndex,
         rejected: Number.isSafeInteger(saved.rejected) ? saved.rejected : Math.max(0, saved.nextIndex - saved.accepted),
@@ -2061,6 +2174,8 @@ export const createSourceAdapters = ({
       progress.duplicates = 0;
       progress.rejectionReasons = {};
     } else await reconcileGoogleProgressOutput(output, progress);
+    // Pin the exact input beside its progress, outside the ordinary raw-cache TTL, without copying the PBF.
+    if (!mappls && !usePinned) await link(raw, pinned);
     const saveProgress = async () => {
       const temporary = `${progressFile}.${process.pid}.tmp`;
       await writeFile(temporary, `${JSON.stringify(progress)}\n`, 'utf8');
@@ -2087,6 +2202,11 @@ export const createSourceAdapters = ({
         if (!line.trim()) continue;
         if (currentIndex < progress.nextIndex) {
           currentIndex += 1;
+          continue;
+        }
+        if (completedSeeds.has(line)) {
+          progress.nextIndex = ++currentIndex;
+          progress.skippedSeeds = (progress.skippedSeeds || 0) + 1;
           continue;
         }
         if (requests >= maximumRequests) {
@@ -2142,7 +2262,7 @@ export const createSourceAdapters = ({
         }
         progress.nextIndex = currentIndex;
         await saveProgress();
-        if (progress.nextIndex >= pilotRequests && progress.accepted < minimumPilotAccepted) {
+        if (progress.nextIndex >= pilotRequests + (progress.skippedSeeds || 0) && progress.accepted < minimumPilotAccepted) {
           pilotFailed = true;
           break;
         }

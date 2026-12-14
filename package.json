@@ -1,6 +1,6 @@
 {
   "name": "address",
-  "version": "2.5.1",
+  "version": "2.6.0",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -54,6 +54,7 @@
     "libphonenumber-js": "^1.13.12",
     "lucide-react": "^1.28.0",
     "maplibre-gl": "6.4.1",
+    "mmdb-lib": "3.0.5",
     "opencc-js": "^1.4.1",
     "pg": "^8.22.0",
     "pinyin-pro": "^3.28.1",

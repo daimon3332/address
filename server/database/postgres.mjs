@@ -13,7 +13,7 @@ import { translationRoutesSchema } from '../translation/routing.mjs';
 const { Pool } = pg;
 const addressSchemaUrl = new URL('./schema.sql', import.meta.url);
 const controlSchemaUrl = new URL('../control/schema.sql', import.meta.url);
-const ADDRESS_SCHEMA_VERSION = 37;
+const ADDRESS_SCHEMA_VERSION = 38;
 const CONTROL_SCHEMA_VERSION = 28;
 
 const integer = (value, fallback, minimum, maximum) => {
@@ -404,7 +404,7 @@ export const initializePostgres = async (pool, {
       `);
       if (Number(versions.address_version) >= ADDRESS_SCHEMA_VERSION
         && Number(versions.control_version) >= CONTROL_SCHEMA_VERSION) return;
-      if ([23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37].includes(Number(versions.address_version))
+      if ([23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38].includes(Number(versions.address_version))
         && Number(versions.control_version) >= 19) {
         if (Number(versions.address_version) === 23) await upgradeStreetSchema(client, addressSource);
         if (Number(versions.address_version) < 25) await ensureActiveCountryCursorIndex(client);
@@ -449,6 +449,12 @@ export const initializePostgres = async (pool, {
           await client.query("SET LOCAL lock_timeout TO '2s'");
           await client.query("SET LOCAL statement_timeout TO '30s'");
           await client.query(translationRecoverySchema);
+          if (Number(versions.address_version) < 38) {
+            const totals = addressSource.match(/CREATE TABLE IF NOT EXISTS generation_region_totals \([\s\S]*?\);/u)?.[0];
+            if (!totals) throw new Error('Missing region totals schema');
+            await client.query(totals);
+            await client.query('INSERT INTO address.schema_migrations(version,applied_at) VALUES (38,CURRENT_TIMESTAMP::text) ON CONFLICT(version) DO NOTHING');
+          }
           await client.query(`INSERT INTO address.schema_migrations(version,applied_at) VALUES (25,CURRENT_TIMESTAMP::text),(26,CURRENT_TIMESTAMP::text)
             ON CONFLICT (version) DO NOTHING`);
         });

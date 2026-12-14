@@ -21,6 +21,7 @@ import { indexTranslate, INDEX_TRANSLATE_SETTINGS_KEY, normalizeIndexTranslateSe
 import { prewarmLocationCatalog, resolveCountryShortcuts } from './repositories/location-catalog';
 import { matchLocale } from '../../src/domain/locales';
 import { countries } from '../../src/domain/countries';
+import { startDbIp } from './services/db-ip';
 
 const integer = (value: string | undefined, fallback: number): number => {
   const parsed = Number.parseInt(value || String(fallback), 10);
@@ -200,6 +201,7 @@ await Promise.all([
   ), environment))
 ]).catch(() => undefined);
 
+if (process.env.NODE_ENV !== 'test' && process.env.IP_GEOLOCATION_API_URL !== '') await startDbIp(dataRoot);
 const server = serve({
   fetch: async (request, node) => {
     const url = new URL(request.url);

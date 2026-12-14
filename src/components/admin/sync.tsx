@@ -52,24 +52,29 @@ export function ChinaAreaCoverage({ locale, request }: { locale: AdminLocale; re
 const emptyHistory: SyncHistoryData = { scheduler: null, items: [], limit: 50 };
 export function SyncHistoryPanel({ initialData, locale, request, fixedCountry = '' }: { initialData: SyncHistoryData; locale: AdminLocale; request: RequestData; fixedCountry?: string }) {
   const text = syncHistoryText[locale];
-  const [data, setData] = useState<SyncHistoryData>(initialData);
-  const [selectedCountry, setCountry] = useState('');
-  const country = fixedCountry || selectedCountry;
-  const [offset, setOffset] = useState(0);
+  const [query, setQuery] = useState<{ country: string; offset: number }>();
+  const country = fixedCountry || query?.country || '';
+  const offset = query?.offset || 0;
+  const limit = initialData.limit || 100;
+  const [page, setPage] = useState<SyncHistoryData | null>(fixedCountry ? null : initialData);
   const [failed, setFailed] = useState(false);
+  const selectPage = (country: string, offset: number) => {
+    setFailed(false); setPage(null); setQuery({ country, offset });
+  };
   useEffect(() => {
-    setData(initialData); setOffset(0);
-  }, [initialData]);
+    if (!fixedCountry && !query) { setPage(initialData); setFailed(false); }
+  }, [initialData, fixedCountry, query]);
   usePolling(async (signal) => {
     try {
-      const params = new URLSearchParams({ limit: String(data.limit || 100), offset: String(offset) });
+      const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
       if (country) params.set('country', country);
       const value = await request<SyncHistoryData>(`/sync/history?${params.toString()}`, { signal });
-      if (!signal.aborted) { setData(value); setFailed(false); }
+      if (!signal.aborted) { setPage(value); setFailed(false); }
     } catch {
       if (!signal.aborted) setFailed(true);
     }
-  }, 15_000, [country, data.limit, offset, request], true);
+  }, 15_000, [initialData, fixedCountry, query, request], Boolean(fixedCountry || query));
+  const data = page ?? emptyHistory;
   const countries = [...new Set([
     ...(initialData.countries || []), ...(data.countries || []),
     ...data.items.map((item) => item.countryCode).filter((value): value is string => Boolean(value))
@@ -77,12 +82,14 @@ export function SyncHistoryPanel({ initialData, locale, request, fixedCountry = 
   const statusLabel = (status: string): string => { const label = text[status as keyof typeof text]; return typeof label === 'string' ? label : status; };
   return <section className="admin-panel sync-history-panel">
     <header><h2>{text.title}</h2>{!fixedCountry && <div className="sync-history-toolbar">
-      <label><span className="sr-only">{text.country}</span><select value={country} onChange={(event) => { setCountry(event.target.value); setOffset(0); }}>
+      <label><span className="sr-only">{text.country}</span><select value={country} onChange={(event) => selectPage(event.target.value, 0)}>
         <option value="">{text.allCountries}</option>{countries.map((code) => <option key={code} value={code}>{isCountryCode(code) ? localizedCountryName(code, locale, code) : code}</option>)}
       </select></label>
     </div>}</header>
-    <div className="sync-history-summary"><span className={`badge address-data-status ${data.scheduler?.active_run_id ? 'running' : 'ready'}`}>{data.scheduler?.active_run_id ? text.schedulerActive : text.schedulerIdle}</span><span>{text.lastHeartbeat}: {dateTime(data.scheduler?.heartbeat_at, locale)}</span>{failed && <span className="queue-unavailable">{addressDataText[locale].queueUnavailable}</span>}</div>
-    {data.items.length ? <div className="table-scroll"><table className="sync-history-table"><thead><tr><th>{text.status}</th><th>{text.country}</th><th>{text.source}</th><th>{text.period}</th><th>{text.duration}</th><th>{text.growth}</th><th>{text.details}</th></tr></thead><tbody>{data.items.map((item, index) => {
+    {failed && <div className="table-error" role="alert">{text.unavailable} <button type="button" onClick={() => selectPage(country, offset)}>{adminText[locale].retry}</button></div>}
+    {!page && !failed && <div className="admin-loading" role="status">{adminText[locale].loading}</div>}
+    {page && <div className="sync-history-summary"><span className={`badge address-data-status ${data.scheduler?.active_run_id ? 'running' : 'ready'}`}>{data.scheduler?.active_run_id ? text.schedulerActive : text.schedulerIdle}</span><span>{text.lastHeartbeat}: {dateTime(data.scheduler?.heartbeat_at, locale)}</span></div>}
+    {page && (data.items.length ? <div className="table-scroll"><table className="sync-history-table"><thead><tr><th>{text.status}</th><th>{text.country}</th><th>{text.source}</th><th>{text.period}</th><th>{text.duration}</th><th>{text.growth}</th><th>{text.details}</th></tr></thead><tbody>{data.items.map((item, index) => {
       const name = item.countryCode && isCountryCode(item.countryCode) ? localizedCountryName(item.countryCode, locale, item.countryCode) : item.countryCode || '-';
       const detail = syncHistoryResultDetail(item, locale);
       return <tr key={`${item.id}-${item.countryCode || ''}-${item.sourceId}-${index}`}>
@@ -94,11 +101,11 @@ export function SyncHistoryPanel({ initialData, locale, request, fixedCountry = 
         <td className={(item.netGrowth || 0) > 0 ? 'history-growth-positive' : ''}>{item.netGrowth === null ? '-' : <>{item.netGrowth > 0 ? '+' : ''}{item.netGrowth.toLocaleString(locale)}</>}</td>
         <td className="history-detail" title={[detail, item.errorMessage].filter(Boolean).join('\n')}>{detail || '-'}</td>
       </tr>;
-    })}</tbody></table></div> : <p className="admin-empty">{text.empty}</p>}
+    })}</tbody></table></div> : <p className="admin-empty">{text.empty}</p>)}
     {(offset > 0 || data.hasMore) && <footer className="sync-history-pagination">
-      <button type="button" className="icon-button" title={text.previous} aria-label={text.previous} disabled={offset <= 0} onClick={() => setOffset(Math.max(0, offset - (data.limit || 100)))}><ChevronLeft size={16} /></button>
-      <span>{Math.floor(offset / (data.limit || 100)) + 1}</span>
-      <button type="button" className="icon-button" title={text.next} aria-label={text.next} disabled={!data.hasMore} onClick={() => setOffset(data.nextOffset ?? offset + (data.limit || 100))}><ChevronRight size={16} /></button>
+      <button type="button" className="icon-button" title={text.previous} aria-label={text.previous} disabled={offset <= 0} onClick={() => selectPage(country, Math.max(0, offset - limit))}><ChevronLeft size={16} /></button>
+      <span>{Math.floor(offset / limit) + 1}</span>
+      <button type="button" className="icon-button" title={text.next} aria-label={text.next} disabled={!data.hasMore} onClick={() => selectPage(country, data.nextOffset ?? offset + limit)}><ChevronRight size={16} /></button>
     </footer>}
   </section>;
 }
@@ -346,7 +353,7 @@ function CountryDetail({ country, entry, job, locale, busy, mutate, request, bac
         <div><a href={source.homepageUrl} target="_blank" rel="noreferrer">{source.name}</a><small>{source.id}</small></div>
         <dl><div><dt>{text.activeRecords}</dt><dd>{source.activeCount.toLocaleString(locale)}</dd></div><div><dt>{text.latestVersion}</dt><dd>{source.latestVersion || '-'}</dd></div><div><dt>{text.lastImport}</dt><dd>{dateTime(source.latestImportedAt, locale)}</dd></div></dl>
       </article>) : <EmptyState icon={Database} text={text.noSources} />}</section>}
-      {tab === 'history' && <SyncHistoryPanel initialData={emptyHistory} fixedCountry={country.countryCode} locale={locale} request={request} />}
+      {tab === 'history' && <SyncHistoryPanel key={country.countryCode} initialData={emptyHistory} fixedCountry={country.countryCode} locale={locale} request={request} />}
       {tab === 'china' && <section className="china-area-detail"><h3>{t.districtCoverage}</h3><ChinaAreaCoverage locale={locale} request={request} /></section>}
     </div>
   </section>;

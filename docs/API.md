@@ -70,7 +70,7 @@ console.log(data.result.address.formattedAddress);
 | `region` / `city` / `district` / `postcode` | — | Filter by name, up to 300 characters each |
 | `regionId` / `cityId` / `districtId` / `postcodeId` | — | Filter by IDs returned from `/locations/*`; preferred |
 | `residential` | `true` for China, otherwise `false` | `true` returns only addresses with residential evidence; China is always residential |
-| `mode` | — | `ip-region` generates within the area of an IP |
+| `mode` | — | `ip-region` uses the IP location and ignores region, city, district, postcode and their IDs |
 | `ip` | caller IP | Used with `mode=ip-region` |
 | `seed` | random | The same seed selects the same record and test data, for reproducible results |
 | `strategy` | `random` | `random` or `instant` |
@@ -173,6 +173,7 @@ Outside China, region and city options are built from the published addresses: e
 - `GET /countries` – `addressCount` is the number of addresses that can be generated; `residentialCount` is the subset with residential evidence.
 - `GET /availability` – `available` means addresses exist; `residentialAvailable` means residential addresses exist.
 - `GET /client-context?ip=8.8.8.8` – Country, region, city, postcode, and coordinates for an IP. Behind a reverse proxy, set `TRUST_PROXY=true` in the deployment to see real client IPs.
+- IP lookup uses [DB-IP City Lite](https://db-ip.com/) (CC BY 4.0, approximate location) first. The API downloads and verifies the monthly database in the background. When it is unavailable or has no supported result, the IP is sent to the configured online providers. Web pages using these results must link to DB-IP.
 - `GET /coverage?country=FR` – Progress on the total, administrative coverage, and per-level minimum rules.
 - `GET /addresses/{id}` – Fetch an address that is still published.
 

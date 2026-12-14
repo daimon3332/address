@@ -140,7 +140,7 @@ export const publicApiEndpoints: readonly PublicApiEndpoint[] = [
       { name: 'districtId', location: 'query', type: 'string', maxLength: 160, description: 'Stable district ID from location search.', descriptionZh: '位置搜索返回的稳定区县 ID。' },
       { name: 'postcode', location: 'query', type: 'string', maxLength: 300, description: 'Exact postcode value.', descriptionZh: '精确邮编值。' },
       { name: 'postcodeId', location: 'query', type: 'string', maxLength: 160, description: 'Stable postcode ID from location search.', descriptionZh: '位置搜索返回的邮编 ID。' },
-      { name: 'mode', location: 'query', type: 'string', enum: ['ip-region'], description: 'Use ip-region to match the request or supplied IP.', descriptionZh: '使用 ip-region 按请求或指定 IP 匹配。' },
+      { name: 'mode', location: 'query', type: 'string', enum: ['ip-region'], description: 'Match the request or supplied IP, ignoring region, city, district, postcode and their IDs.', descriptionZh: '按请求或指定 IP 匹配，忽略地区、城市、区县、邮编及其 ID。' },
       { name: 'ip', location: 'query', type: 'string', maxLength: 64, description: 'IPv4 or IPv6 used with ip-region mode.', descriptionZh: 'ip-region 模式使用的 IPv4 或 IPv6。' },
       { name: 'q', location: 'query', type: 'string', maxLength: 300, description: 'Text that must occur in the selected address components.', descriptionZh: '必须出现在所选地址字段中的文本。' },
       { name: 'strategy', location: 'query', type: 'string', defaultValue: 'random', enum: ['random', 'instant'], description: 'Selection strategy; both modes select from the synchronized database.', descriptionZh: '选择策略；两种模式都从已同步数据库选择。' },

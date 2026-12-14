@@ -1,6 +1,7 @@
 import { normalizeIpAddress, type ClientContext } from '../../../src/domain/client-context';
 import { clientContextFromLocation, type ClientLocationInput } from './client-context';
 import { fetchWithTimeout } from './fetch-timeout';
+import { localIpLocation } from './db-ip';
 
 const DEFAULT_IP_GEOLOCATION_API_URL = 'https://ipwho.is/{ip}';
 const DEFAULT_IP_GEOLOCATION_FALLBACK_API_URL = 'https://ipapi.co/{ip}/json/';
@@ -25,7 +26,8 @@ export const lookupManualIpContext = async (
   input: string,
   apiUrl = DEFAULT_IP_GEOLOCATION_API_URL,
   fetcher: typeof fetch = fetch,
-  fallbackApiUrl = DEFAULT_IP_GEOLOCATION_FALLBACK_API_URL
+  fallbackApiUrl = DEFAULT_IP_GEOLOCATION_FALLBACK_API_URL,
+  local = localIpLocation
 ): Promise<ClientContext> => {
   const ip = normalizeIpAddress(input);
   if (!ip) throw new ManualIpLookupError('INVALID_IP', 'The manual IP must be a valid IPv4 or IPv6 address.', 400);
@@ -37,6 +39,11 @@ export const lookupManualIpContext = async (
     );
   }
 
+  const offline = local(ip);
+  if (offline) {
+    const result = clientContextFromLocation(offline, 'manual-database');
+    if (result.country) return result;
+  }
   const endpoints = [...new Set([apiUrl, fallbackApiUrl].filter(Boolean))];
   for (const endpoint of endpoints) {
     try {

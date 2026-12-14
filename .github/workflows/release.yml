@@ -8,7 +8,7 @@ on:
       version:
         description: Release version, for example v2.5.0
         required: true
-        default: v2.5.1
+        default: v2.6.0
 
 permissions:
   contents: read
@@ -114,24 +114,24 @@ jobs:
         run: |
           version='${{ steps.version.outputs.value }}'
           cat > release/RELEASE_NOTES.md <<'NOTES'
-          ### English addresses
-          - Japanese addresses use the official romanization from the national address registry for towns, wards and cities (`Nyoi 5-chome`, `Sawara-ku, Fukuoka-shi`) instead of machine translations, and house numbers in the hyphenated Japan Post form (`11番10号` → `11-10`).
-          - House numbers and units in Russia, Taiwan, Thailand, South Korea, Hong Kong, Saudi Arabia and Turkey are written in Latin script (`1А` → `1A`, `地下二層` → `B2F.`, `หมู่4` → `Moo 4`, `9동` → `9-dong`, `第17座` → `Block 17`). Addresses whose premise holds local-script text that cannot be converted without inventing a translation are no longer published.
-          - The recipient line of English addresses gives Chinese names in Hanyu Pinyin, Korean names in the Revised Romanization with customary surnames (Kim, Lee, Park) and Russian names in passport transliteration. Japanese, Thai and Arabic names stay as generated.
-          - Other Latin-script display languages built from the English address benefit from the same changes.
+          ### New Features
+          - Added offline IP geolocation using DB-IP City Lite with automatic database updates and online fallback.
 
-          ### Chinese addresses
-          - Japanese towns and cities keep their kanji instead of machine translations, and Japanese prefectures carry 都/道/府/县 consistently.
+          ### Bug Fixes
+          - Fixed synchronization history filtering, pagination and refresh behavior.
+          - Fixed IP-based generation retaining previous location filters.
+          - Corrected Chinese district display and community name validation.
+          - Improved recovery of interrupted Google address enrichment tasks when historical source files are unavailable.
 
-          ### Data quality
-          - Every row an import writes is checked against region boundaries and the city gate, not only rows whose postcode was inferred. Localities with a number glued on (`Burgos11`) are rejected.
+          ### Performance
+          - Accelerated regional coverage queries using incremental statistics.
+          - Introduced resumable, paginated database consistency checks.
 
-          ### Fixes
-          - A China sync waiting more than about 25 days for next month's quota no longer re-runs its scheduler continuously; Node fired such long timers after 1 ms, which kept the database busy recounting communities.
+          ### Data Quality
+          - Improved full-database validation for Chinese communities.
+          - Strengthened production contract audits and source checkpoint integrity.
 
-          ### Verification
-          - JavaScript/TypeScript tests, Python tests, type checks, build and the public-release audit.
-          - Production deployment with live checks, 500-sample contract audits per country including new checks for local script in English fields, recipient lines and single-line addresses, and full-pool quality audits.
+          **Full Changelog:** https://github.com/daimon3332/address/compare/v2.5.1...v2.6.0
           NOTES
       - name: Publish stable GitHub release
         shell: bash

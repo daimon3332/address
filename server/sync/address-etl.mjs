@@ -1096,6 +1096,7 @@ export const runAddressEtl = async ({
       checkpoint();
       if (task.error) { await recordFailure(task, task.error); return; }
       if (task.materialized?.sourceComplete === false && !task.materialized.file) {
+        await task.materialized.afterImport?.();
         Object.assign(task.report, {
           status: 'partial', sourceComplete: false,
           checkpointToken: task.materialized.checkpointToken || null,
@@ -1133,6 +1134,7 @@ export const runAddressEtl = async ({
           signal
         });
         checkpoint();
+        await task.materialized.afterImport?.();
         const storageBytesAfterImport = await measureUsage();
         storageBudget = assertStorageBudget({ currentBytes: storageBytesAfterImport, softLimitBytes, hardLimitBytes });
         const sourceComplete = task.materialized.sourceComplete !== false;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { refreshStaleAddressGenerationIndexes } from '../server/database/generation-index.mjs';
-import { reconcilePublishedPoolProjections } from '../server/database/published-pool.mjs';
+import { reconcilePublishedPoolProjections, scanPublishedCountry } from '../server/database/published-pool.mjs';
 
 // One country's query timing out must not stop the others from being checked; the failure is still reported.
 const fakeDatabase = (rows) => {
@@ -20,6 +20,27 @@ const fakeDatabase = (rows) => {
 };
 
 describe('per-country consistency checks', () => {
+  it('resumes a bounded scan, skips a completed revision and discards stale cursors', async () => {
+    let saved, revision = 'v1';
+    const cursors = [];
+    const db = { prepare: sql => ({ bind: (...args) => ({
+      run: async () => { saved = args[1]; },
+      first: async () => {
+        if (sql.includes('SELECT value_json')) return saved;
+        if (sql.includes('SELECT version')) return revision;
+        cursors.push(args[1]);
+        return args[1] ? { cursor: null } : { cursor: 'a', total: 1, residential: 1, mismatched: 0 };
+      }
+    }) }) };
+    expect(await scanPublishedCountry(db, 'US', revision, () => cursors.length > 0)).toBeNull();
+    const result = await scanPublishedCountry(db, 'US', revision, () => false);
+    expect(result.total).toBe(1);
+    await result.complete();
+    expect(await scanPublishedCountry(db, 'US', revision, () => false)).toBeNull();
+    revision = 'v2';
+    await scanPublishedCountry(db, 'US', revision, () => false);
+    expect(cursors).toEqual(['', 'a', '', 'a']);
+  });
   it('keeps checking generation indexes after one country times out', async () => {
     const database = fakeDatabase((sql) => /address_pool_runtime/u.test(sql)
       ? { source_count: 3, matched_index_count: 3 } : { index_count: 3, missing_ranks: 0, missing_residential_ranks: 0 });

@@ -128,6 +128,15 @@ CREATE TABLE IF NOT EXISTS address_pool_revisions (
   version TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS generation_region_totals (
+  country_code TEXT NOT NULL,
+  admin1_key TEXT NOT NULL,
+  admin1_code_key TEXT NOT NULL,
+  total_count BIGINT NOT NULL,
+  residential_count BIGINT NOT NULL,
+  PRIMARY KEY (country_code,admin1_key,admin1_code_key)
+);
+
 CREATE TABLE IF NOT EXISTS address_pool_evidence (
   id TEXT PRIMARY KEY,
   address_id TEXT NOT NULL REFERENCES address_pool(id) ON UPDATE CASCADE ON DELETE CASCADE,
@@ -696,5 +705,5 @@ CREATE TABLE IF NOT EXISTS address_postcode_inference (
 );
 
 INSERT INTO schema_migrations(version, applied_at)
-SELECT version, CURRENT_TIMESTAMP::text FROM generate_series(1, 37) AS version
+SELECT version, CURRENT_TIMESTAMP::text FROM generate_series(1, 38) AS version
 ON CONFLICT (version) DO NOTHING;

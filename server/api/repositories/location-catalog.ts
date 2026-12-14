@@ -210,14 +210,14 @@ interface SampleNames { native: Record<string, string>; en: Record<string, strin
 const cityKeyOf = (group: GenerationLocationGroup): string => group.locality_key || group.postal_locality_key || '';
 // One address of each group, found through the generation index; grouping stays index-only and only options the
 // catalog does not name read an address.
-const attachSamples = async (db: Database, country: CountryCode, residential: boolean, groups: ScopeGroup[]): Promise<void> => {
+const attachSamples = async (db: Database, country: CountryCode, residential: boolean, groups: ScopeGroup[], regionsOnly: boolean): Promise<void> => {
   const pending = [...groups];
   await Promise.all(Array.from({ length: Math.min(8, pending.length) }, async () => {
     for (let group = pending.shift(); group; group = pending.shift()) {
       group.sample = await db.prepare(`SELECT address_id,locality,postal_locality FROM address_generation_index
         WHERE country_code=? AND active=1${residential ? ' AND residential_ready=1' : ''}
-          AND admin1_key=? AND admin1_code_key=? AND locality_key=? AND postal_locality_key=? LIMIT 1`)
-        .bind(country, group.admin1_key, group.admin1_code_key, group.locality_key, group.postal_locality_key)
+          AND admin1_key=? AND admin1_code_key=?${regionsOnly ? '' : ' AND locality_key=? AND postal_locality_key=?'} LIMIT 1`)
+        .bind(country, group.admin1_key, group.admin1_code_key, ...(regionsOnly ? [] : [group.locality_key, group.postal_locality_key]))
         .first<NonNullable<ScopeGroup['sample']>>() || undefined;
     }
   }));
@@ -237,15 +237,28 @@ const sampleNames = async (db: Database, ids: string[]): Promise<Map<string, Sam
   return names;
 };
 
-const buildAdminSnapshot = async (db: Database, country: CountryCode, residential: boolean): Promise<AdminSnapshot> => {
+const regionGroups = async (db: Database, country: CountryCode, residential: boolean) => {
+  const count = residential ? 'residential_count' : 'total_count';
+  const ready = await db.prepare(`SELECT 1 AS ready FROM address_pool_revisions g
+    JOIN address_pool_revisions r ON r.version=g.version WHERE g.kind=? AND r.kind=?`)
+    .bind(`generation:${country}`, `regions:${country}`).first('ready');
+  if (ready) return db.prepare(`SELECT admin1_key,admin1_code_key,${count} AS address_count
+    FROM generation_region_totals WHERE country_code=? AND ${count}>0`).bind(country).all<ScopeGroup>();
+  // Upgraded installations can serve reads before the first refresh of this country.
+  return db.prepare(`SELECT admin1_key,admin1_code_key,COUNT(*) AS address_count FROM address_generation_index
+    WHERE country_code=? AND active=1${residential ? ' AND residential_ready=1' : ''}
+    GROUP BY admin1_key,admin1_code_key`).bind(country).all<ScopeGroup>();
+};
+
+const buildAdminSnapshot = async (db: Database, country: CountryCode, residential: boolean, regionsOnly = false): Promise<AdminSnapshot> => {
   const [catalog, groupRows, cityRows, regionPaths] = await Promise.all([
     loadCatalogRegions(db, country),
-    db.prepare(`SELECT admin1_key,admin1_code_key,locality_key,postal_locality_key,COUNT(*) AS address_count
+    regionsOnly ? regionGroups(db, country, residential) : db.prepare(`SELECT admin1_key,admin1_code_key,locality_key,postal_locality_key,COUNT(*) AS address_count
       FROM address_generation_index WHERE country_code=? AND active=1${residential ? ' AND residential_ready=1' : ''}
       GROUP BY admin1_key,admin1_code_key,locality_key,postal_locality_key`).bind(country).all<ScopeGroup>(),
-    db.prepare(`SELECT c.id,c.region_id,c.name,c.native_name,c.zh_name,c.population FROM catalog_cities c
+    regionsOnly ? { results: [] } : db.prepare(`SELECT c.id,c.region_id,c.name,c.native_name,c.zh_name,c.population FROM catalog_cities c
       WHERE c.country_code=? ORDER BY COALESCE(c.population,0) DESC,c.name,c.id`).bind(country).all<CatalogCityRow>(),
-    db.prepare('SELECT id,path FROM catalog_regions WHERE country_code=?').bind(country).all<RegionPath>()
+    regionsOnly ? { results: [] } : db.prepare('SELECT id,path FROM catalog_regions WHERE country_code=?').bind(country).all<RegionPath>()
   ]);
   const pause = pauser();
   const groups = groupRows.results || [];
@@ -346,7 +359,7 @@ const buildAdminSnapshot = async (db: Database, country: CountryCode, residentia
     ...[...regionPairs].filter(([key]) => key.startsWith(LOCATION_REGION_PREFIX)).map(([, members]) => leadOf(members).groups[0]),
     ...[...regionCities.values()].flat().filter((entry) => !entry.catalog).map((entry) => entry.groups[0])
   ])];
-  await attachSamples(db, country, residential, named);
+  await attachSamples(db, country, residential, named, regionsOnly);
   const samples = await sampleNames(db, named.flatMap((group) => group.sample ? [group.sample.address_id] : []));
 
   const regions = new Map<string, RegionItem>();
@@ -414,12 +427,12 @@ const buildAdminSnapshot = async (db: Database, country: CountryCode, residentia
   return { regions: [...regions.values()], cities, districts: [], regionPaths: regionPaths.results || [], chinaRegions: [] };
 };
 
-const adminSnapshot = async (db: Database, country: CountryCode, residential: boolean): Promise<{ value: AdminSnapshot; revision: string }> => {
-  const currentRevision = await db.prepare('SELECT version FROM address_pool_revisions WHERE kind=?')
-    .bind(`generation:${country}`).first<string>('version') || '';
+const adminSnapshot = async (db: Database, country: CountryCode, residential: boolean, regionsOnly: boolean, revision?: string): Promise<{ value: AdminSnapshot; revision: string }> => {
+  const currentRevision = revision ?? (await db.prepare('SELECT version FROM address_pool_revisions WHERE kind=?')
+    .bind(`generation:${country}`).first<string>('version') || '');
   const china = country === 'CN';
-  return loadSnapshot(db, china ? 'CN:admin' : `${country}:${residential}:admin`, currentRevision,
-    () => china ? buildChinaAdminSnapshot(db) : buildAdminSnapshot(db, country, residential));
+  return loadSnapshot(db, china ? 'CN:admin' : `${country}:${residential}:${regionsOnly ? 'regions' : 'admin'}`, currentRevision,
+    () => china ? buildChinaAdminSnapshot(db) : buildAdminSnapshot(db, country, residential, regionsOnly));
 };
 
 // The region option a filter names: its option id, a catalog region id (a lower division resolves to its first-level
@@ -456,7 +469,7 @@ const cityItemsFor = (snapshot: AdminSnapshot, region: RegionItem | undefined, c
 // requested region, which no address satisfies.
 export const resolveLocationScope = async (db: Database, country: CountryCode, filters: AddressFilters): Promise<CatalogTarget | null | undefined> => {
   if (country === 'CN' || !(filters.region || filters.regionId || filters.city || filters.cityId)) return undefined;
-  const { value: snapshot } = await adminSnapshot(db, country, false);
+  const { value: snapshot } = await adminSnapshot(db, country, false, !filters.city && !filters.cityId);
   const region = filters.region || filters.regionId ? await regionItemFor(db, country, snapshot, filters.region, filters.regionId) : undefined;
   if (region === null) return null;
   if (!region && (filters.region || filters.regionId)) return undefined;
@@ -908,8 +921,7 @@ export const queryLocationCatalog = async (db: Database, input: CatalogQuery): P
     return { ...await queryPostcodes(db, input, value, limit, offset), revision };
   }
   const china = input.country === 'CN';
-  const { value, revision } = await loadSnapshot(db, china ? 'CN:admin' : `${input.country}:${residential}:admin`, currentRevision,
-    () => china ? buildChinaAdminSnapshot(db) : buildAdminSnapshot(db, input.country, residential));
+  const { value, revision } = await adminSnapshot(db, input.country, residential, input.field === 'region', currentRevision);
   const page = input.field === 'region' ? pageOf(searched(value.regions, input.query, lowerKey), limit, offset)
     : input.field === 'city' ? (china ? queryChinaCities(input, value, limit, offset) : await queryCities(db, input, value, limit, offset))
       : await queryDistricts(db, input, value, limit, offset);
@@ -921,6 +933,7 @@ export const prewarmLocationCatalog = async (db: Database, targets: Array<{ coun
   for (const { country, postcode } of targets) {
     const residential = country === 'CN';
     await queryLocationCatalog(db, { country, field: 'region', residential }).catch(() => undefined);
+    if (country !== 'CN') await adminSnapshot(db, country, residential, false).catch(() => undefined);
     if (postcode) await queryLocationCatalog(db, { country, field: 'postcode', residential }).catch(() => undefined);
   }
 };

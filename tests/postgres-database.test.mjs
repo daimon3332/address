@@ -17,7 +17,7 @@ describe('PostgreSQL database adapter', () => {
   });
   it('skips repeated schema DDL when both schemas are current', async () => {
     const query = vi.fn(async () => ({
-      rows: [{ address_version: 37, control_version: 28 }], fields: [], rowCount: 1
+      rows: [{ address_version: 38, control_version: 28 }], fields: [], rowCount: 1
     }));
     const release = vi.fn();
     await initializePostgres({ connect: async () => ({ query, release }) });
@@ -280,7 +280,7 @@ describe('PostgreSQL database adapter', () => {
     }
     const addressSchema = await readFile('server/database/schema.sql', 'utf8');
     expect(addressSchema).toContain("native_name='Fryslân'");
-    expect(addressSchema).toContain("generate_series(1, 37)");
+    expect(addressSchema).toContain("generate_series(1, 38)");
     expect(addressSchema).toContain('idx_address_pool_active_country_id ON address_pool(country_code, id) WHERE active=1');
     expect(addressSchema).toContain("match_level TEXT NOT NULL DEFAULT 'premise'");
     expect(addressSchema).toContain('DROP CONSTRAINT IF EXISTS address_pool_house_number_check');

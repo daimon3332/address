@@ -111,6 +111,32 @@ const noOverflow = async (page) => {
 };
 
 try {
+  await check('sync history never labels stale rows with a new country or page', async (page) => {
+    let calls = 0;
+    await mount(page, { admin: async (route, path, url) => {
+      if (path !== '/sync/history') return;
+      calls++;
+      const country = url.searchParams.get('country') || 'US';
+      const offset = Number(url.searchParams.get('offset'));
+      await fulfill(route, { countries: ['JP', 'US'], limit: 100, hasMore: true, nextOffset: 100, offset,
+        items: [{ id: 'run', kind: 'address-pool', countryCode: country, sourceId: 'fixture', status: 'succeeded', netGrowth: 1 }]
+      }, country === 'JP' || offset ? 503 : 200);
+      return true;
+    } });
+    await page.goto(`${baseUrl}/en/admin/?view=syncHistory`);
+    const panel = page.locator('.sync-history-panel');
+    await panel.locator('tbody').waitFor();
+    await panel.locator('.sync-history-pagination button').last().click();
+    await panel.getByRole('alert').waitFor();
+    assert.equal(await panel.locator('tbody').count(), 0);
+    await panel.locator('select').selectOption('JP');
+    await panel.getByRole('alert').waitFor();
+    assert.equal(await panel.locator('tbody').count(), 0);
+    await panel.locator('select').selectOption('US');
+    await panel.locator('tbody').waitFor();
+    assert.equal(calls, 4);
+  });
+
   await check('translation routes and discovered model capabilities work on desktop and mobile', async (page) => {
     let routes = [
       { id: 'openai:fixture', provider: 'openai-compatible', model: 'a-long-discovered-model-name/with-a-long-version', label: 'Synthetic', priority: 10, enabled: true, status: 'healthy' },
@@ -507,6 +533,30 @@ try {
     await district.fill('fixture district 1');
     await district.press('Escape');
     assert.equal(await district.inputValue(), 'Fengrun District');
+    await page.fill('input[name=ip]', '8.8.8.8');
+    const ipRequest = page.waitForRequest((request) => new URL(request.url()).searchParams.get('mode') === 'ip-region');
+    await page.getByRole('button', { name: 'Generate for IP region' }).click();
+    const params = new URL((await ipRequest).url()).searchParams;
+    for (const field of ['region', 'regionId', 'city', 'cityId', 'district', 'postcode', 'postcodeId']) assert.equal(params.has(field), false, field);
+    assert.equal(params.get('residential'), 'false');
+  });
+  await check('China district shows and copies the district, not its township', async (page) => {
+    const cn = structuredClone(addressCatalog.find((address) => address.countryCode === 'CN'));
+    for (const components of [cn.components, ...Object.values(cn.componentVariants)]) {
+      Object.assign(components, { district: 'Fixture District', dependentLocality: 'Fixture Township' });
+    }
+    await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (value) => { window.lastCopied = value; } } }));
+    await mount(page, { web: async (route, path, url) => {
+      if (path === '/availability') await fulfill(route, [{ code: 'CN', available: true, residentialAvailable: true }]);
+      else if (path === '/generate') await fulfill(route, { requestId: url.searchParams.get('requestId'), country: 'CN', mode: 'residential', eligibleCount: 1, result: { ...bundle, address: cn } });
+      else return;
+      return true;
+    } });
+    await page.goto(`${baseUrl}/en/?country=cn`); await hydrated(page);
+    const row = page.locator('.result-row').filter({ has: page.getByText('District', { exact: true }) });
+    assert.equal(await row.locator('strong').textContent(), 'Fixture District');
+    await row.locator('button').click();
+    assert.equal(await page.evaluate(() => window.lastCopied), 'Fixture District');
   });
   await check('desktop and mobile generator/admin pages stay inside the viewport', async (page) => {
     await mount(page);

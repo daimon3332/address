@@ -41,6 +41,13 @@ describe('generation-backed location filters', () => {
   });
   afterEach(() => db.close());
 
+  it('serves region options without building the city snapshot', async () => {
+    const calls = vi.spyOn(db, 'prepare');
+    const page = await queryLocationCatalog(db, { country: 'US', field: 'region' });
+    expect(page.options.map((region) => region.availableCount).sort()).toEqual([1, 2]);
+    expect(calls.mock.calls.some(([sql]) => /FROM catalog_cities/u.test(sql))).toBe(false);
+  });
+
   const addIndexedPostcode = async (country: CountryCode, postcode: string, residential = 1, active = 1) => {
     const id = `${country}-${postcode}`;
     await db.prepare(`INSERT INTO address_pool(id,country_code,street,latitude,longitude,native_language,

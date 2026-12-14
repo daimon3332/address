@@ -38,6 +38,33 @@ export const generationIndexRowCount = async (database) => Number(
 // Targeted refreshes append ranks and retirements leave gaps; past this point the country is renumbered.
 export const ranksNeedRenumbering = (maximum, total) => Number(maximum || 0) > Number(total || 0) * 1.25 + 1_000;
 
+// Subtract the previous contribution before updating the index, then add the new one in the same batch.
+const regionContribution = (database, scope, ids, direction) => database.prepare(`
+  INSERT INTO generation_region_totals(country_code,admin1_key,admin1_code_key,total_count,residential_count)
+  SELECT country_code,admin1_key,admin1_code_key,COUNT(*) * ${direction},SUM(residential_ready) * ${direction}
+  FROM address_generation_index WHERE active=1 AND country_code=?
+    ${ids ? `AND address_id IN (${ids.map(() => '?').join(',')})` : ''}
+  GROUP BY country_code,admin1_key,admin1_code_key
+  ON CONFLICT(country_code,admin1_key,admin1_code_key) DO UPDATE SET
+    total_count=generation_region_totals.total_count+excluded.total_count,
+    residential_count=generation_region_totals.residential_count+excluded.residential_count`)
+  .bind(scope, ...(ids || []));
+
+const clearRegions = (database, scope) => database.prepare('DELETE FROM generation_region_totals WHERE country_code=?').bind(scope);
+const markRegions = (database, scope, revision) => database.prepare(`INSERT INTO address_pool_revisions(kind,version) VALUES (?,?)
+  ON CONFLICT(kind) DO UPDATE SET version=excluded.version`).bind(`regions:${scope}`, revision);
+
+export const backfillRegionTotals = async (database, scope) => {
+  await database.transaction(async (tx) => {
+    const revision = await tx.prepare('SELECT version FROM address_pool_revisions WHERE kind=? FOR UPDATE')
+      .bind(`generation:${scope}`).first('version');
+    if (!revision) return;
+    const cached = await tx.prepare('SELECT version FROM address_pool_revisions WHERE kind=?').bind(`regions:${scope}`).first('version');
+    if (cached === revision) return;
+    await tx.batch([clearRegions(tx, scope), regionContribution(tx, scope, null, 1), markRegions(tx, scope, revision)]);
+  });
+};
+
 export const refreshAddressGenerationIndex = async (database, countryCode, { addressIds } = {}) => {
   const scope = String(countryCode || '').trim().toUpperCase();
   if (!scope) return 0;
@@ -85,7 +112,18 @@ export const refreshAddressGenerationIndex = async (database, countryCode, { add
         FROM ${source}
         WHERE runtime.country_code=? AND runtime.active=1 AND ${eligible}
       ) eligible_runtime`;
+  const revision = randomUUID();
+  const incrementalRegions = ids && await database.prepare(`SELECT 1 AS ready FROM address_pool_revisions g
+    JOIN address_pool_revisions r ON r.version=g.version WHERE g.kind=? AND r.kind=?`)
+    .bind(`generation:${scope}`, `regions:${scope}`).first('ready');
+  // ON DELETE CASCADE removes the old index row before a repair can subtract its contribution.
+  const surviving = incrementalRegions && await database.prepare(`SELECT COUNT(*) AS total FROM address_pool
+    WHERE country_code=? AND id IN (${placeholders})`).bind(scope, ...ids).first('total');
+  const regionIds = incrementalRegions && Number(surviving) === ids.length ? ids : null;
   await database.batch([
+    database.prepare(`INSERT INTO address_pool_revisions(kind,version) VALUES (?,?)
+      ON CONFLICT(kind) DO UPDATE SET version=excluded.version`).bind(`generation:${scope}`, revision),
+    regionIds ? regionContribution(database, scope, regionIds, -1) : clearRegions(database, scope),
     ...(ids ? [] : [database.prepare('UPDATE address_generation_index SET active=0 WHERE country_code=?').bind(scope)]),
     database.prepare(`
     INSERT INTO address_generation_index(
@@ -115,8 +153,8 @@ export const refreshAddressGenerationIndex = async (database, countryCode, { add
   `).bind(updatedAt, scope, ...(ids ? [...ids, ...base] : [])),
     ...(ids ? [database.prepare(`UPDATE address_generation_index SET active=0
       WHERE country_code=? AND address_id IN (${placeholders}) AND updated_at<>?`).bind(scope, ...ids, updatedAt)] : []),
-    database.prepare(`INSERT INTO address_pool_revisions(kind,version) VALUES (?,?)
-      ON CONFLICT(kind) DO UPDATE SET version=excluded.version`).bind(`generation:${scope}`, randomUUID())
+    regionContribution(database, scope, regionIds, 1),
+    markRegions(database, scope, revision)
   ]);
   return generationIndexRowCountForCountry(database, scope);
 };

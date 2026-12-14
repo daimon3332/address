@@ -83,7 +83,7 @@ const regionCatalog = async (code) => {
     const query = new URLSearchParams({ country: code, childType: 'region', limit: '100', ...(cursor ? { cursor } : {}) });
     const response = await fetch(`${base}/locations/hierarchy?${query}`, { headers, signal: AbortSignal.timeout(60_000) });
     const payload = await response.json().catch(() => ({}));
-    if (!response.ok) return regions;
+    if (!response.ok || !Array.isArray(payload.data?.children)) throw new Error(`${code} hierarchy: ${payload.error?.code || response.status}`);
     regions.push(...(payload.data?.children || []));
     cursor = payload.data?.nextCursor || '';
     if (!cursor) return regions;

@@ -172,6 +172,10 @@ export const normalizePostcode = (countryCode, value) => {
 const localityValue = (components) => clean(components.locality || components.postalLocality);
 const districtValue = (components) => clean(components.district || components.dependentLocality);
 
+const numericBuilding = (country, name) => /^\d+[\p{L}\p{N}./-]*$/u.test(name)
+  && (clean(country).toUpperCase() !== 'CN' || !/\p{Script=Han}/u.test(name)
+    || /^(?:[\dA-Za-z./-]+(?:号楼|号院|单元|号|栋|幢|座|楼|层|室|棟|號))+$/u.test(name));
+
 export const normalizeAddressFacts = (countryCode, input = {}) => {
   const components = Object.fromEntries(Object.entries(input).map(([key, value]) => [key, typeof value === 'string' ? clean(value) : value]));
   components.postcode = normalizePostcode(countryCode, components.postcode);
@@ -181,7 +185,7 @@ export const normalizeAddressFacts = (countryCode, input = {}) => {
   }
   const buildingName = clean(components.buildingName);
   const unit = clean(components.unit);
-  if (/^\d+[\p{L}\p{N}./-]*$/u.test(buildingName)) {
+  if (numericBuilding(countryCode, buildingName)) {
     delete components.buildingName;
   } else if (/^(?:apt|apartment|unit|ste|suite|fl|floor|bldg|building|#|no\.?)$/iu.test(buildingName)) {
     delete components.buildingName;
@@ -316,7 +320,7 @@ export const validateAddressQuality = ({ countryCode, components, latitude, long
   const postcode = clean(normalizedComponents.postcode);
   if (policy?.postcode && requirePostcode && !postcode) reasons.push('missing_postcode');
   if (postcode && !isValidPostcode(country, postcode)) reasons.push('invalid_postcode');
-  if (clean(normalizedComponents.buildingName) && /^\d+[\p{L}\p{N}./-]*$/u.test(clean(normalizedComponents.buildingName))) {
+  if (numericBuilding(country, clean(normalizedComponents.buildingName))) {
     reasons.push('numeric_building_name');
   }
   // A "?" or U+FFFD next to CJK text is a character the source lost in an encoding step (e.g. ?榔路 for 檳榔路).

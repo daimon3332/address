@@ -6,7 +6,8 @@ import { dirname } from 'node:path';
 import { requiresAdminCode } from '../src/domain/address-contracts.mjs';
 import { junkCharacters, localityIssue, validateAddressQuality } from '../src/domain/address-quality.mjs';
 import { createPostgresPool, PostgresDatabase } from '../server/database/postgres.mjs';
-import { administrativeNameCountries, loadAdministrativeNames, mixedLevelCountries, singaporeRegion, usTerritories } from '../server/sync/administrative-names.mjs';
+import { administrativeNameCountries, loadAdministrativeNames, singaporeRegion, usTerritories } from '../server/sync/administrative-names.mjs';
+import { tsImport } from 'tsx/esm/api';
 import { wrongPostalArea } from '../server/sync/administrative-names-repair.mjs';
 import { runProcess } from '../server/sync/process.mjs';
 import { regionBoundaryCountries, regionsForPoints } from '../server/sync/region-boundaries.mjs';
@@ -28,6 +29,44 @@ const countries = requested.length ? requested : (await database.prepare(
 const quiet = (options) => runProcess({ ...options, stdio: ['ignore', 'ignore', 'inherit'] });
 const field = (row, language, name) => clean(row[`${language === 'en' ? 'en' : 'zh'}_${name}`]);
 const report = {};
+// The CN reader publishes community rows, not the generic address_pool. Stream one snapshot so the
+// publication predicate (including the source join) is evaluated only once for the entire country.
+async function auditChina(flag) {
+  const { chinaCommunityPublicationClause } = await tsImport('../server/api/repositories/china-community.ts', import.meta.url);
+  const client = await pool.connect();
+  let total = 0;
+  try {
+    await client.query('BEGIN READ ONLY');
+    await client.query(`DECLARE cn_audit NO SCROLL CURSOR FOR
+      WITH hierarchy AS (SELECT DISTINCT p.name province,
+        CASE WHEN p.name='重庆市' AND c.name IN ('重庆城区','重庆郊县') THEN p.name ELSE c.name END city,d.name district
+        FROM cn_admin_areas d JOIN cn_admin_areas c ON c.adcode=d.parent_adcode AND c.level='city'
+        JOIN cn_admin_areas p ON p.adcode=c.parent_adcode AND p.level='province' WHERE d.level='district')
+      SELECT community.id,community.province,community.city,community.district,community.canonical_name,
+        community.township,community.provider_address,community.postcode,community.latitude,community.longitude,
+        area.district IS NOT NULL AS known_district FROM cn_communities_v2 community
+      LEFT JOIN hierarchy area USING (province,city,district) WHERE ${chinaCommunityPublicationClause()}`);
+    for (;;) {
+      const { rows } = await client.query('FETCH 5000 FROM cn_audit');
+      if (!rows.length) break;
+      total += rows.length;
+      for (const row of rows) {
+        const quality = validateAddressQuality({ countryCode: 'CN', latitude: row.latitude, longitude: row.longitude,
+          components: { admin1: row.province, locality: row.city, district: row.district, dependentLocality: row.township,
+            buildingName: row.canonical_name, postcode: row.postcode } });
+        if (!row.known_district) flag('locality_invalid', row, {});
+        if (!quality.valid || !quality.components.buildingName || !/^\d{6}$/u.test(row.postcode)) {
+          flag('quality_invalid', row, { reasons: quality.reasons });
+        }
+        if (junkCharacters.test(row.provider_address)) flag('junk_characters', row, {});
+      }
+    }
+    return total;
+  } finally {
+    try { await client.query('ROLLBACK'); } finally { client.release(); }
+  }
+}
+
 for (const countryCode of countries) {
   const names = administrativeNameCountries(countryCode) ? await loadAdministrativeNames(database, countryCode, { withPostcodes: true }) : null;
   const singapore = countryCode === 'SG' ? singaporeRegion((await database.prepare(
@@ -38,8 +77,8 @@ for (const countryCode of countries) {
     counts[rule] += 1;
     if ((examples[rule] ||= []).length < 3) examples[rule].push({ id: row.id, ...detail });
   };
-  let total = 0;
-  for (let cursor = ''; ;) {
+  let total = countryCode === 'CN' ? await auditChina(flag) : 0;
+  for (let cursor = ''; countryCode !== 'CN';) {
     const page = (await database.prepare(`SELECT id,native_language,admin1,admin1_code,locality,postal_locality,postcode,latitude,longitude,generation,street,house_number,building_name,district,match_level,
         component_variants_json::jsonb->'en'->>'admin1' AS en_admin1,
         component_variants_json::jsonb->'en'->>'locality' AS en_locality,

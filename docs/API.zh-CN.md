@@ -70,7 +70,7 @@ console.log(data.result.address.formattedAddress);
 | `region` / `city` / `district` / `postcode` | — | 按名称筛选，每项最多 300 字符 |
 | `regionId` / `cityId` / `districtId` / `postcodeId` | — | 按 `/locations/*` 返回的 ID 筛选，优先使用 |
 | `residential` | 中国 `true`，其他 `false` | `true` 时只返回有住宅证据的地址；中国始终为住宅地址 |
-| `mode` | — | 设为 `ip-region` 时按 IP 所在地区生成 |
+| `mode` | — | `ip-region` 按 IP 所在地区生成，忽略地区、城市、区县、邮编及其 ID |
 | `ip` | 请求方 IP | 与 `mode=ip-region` 配合使用 |
 | `seed` | 随机 | 相同种子会选中相同的记录和测试资料，便于复现 |
 | `strategy` | `random` | `random` 或 `instant` |
@@ -173,6 +173,7 @@ curl -fsS "https://address.example.com/api/v1/locations/search?country=CN&field=
 - `GET /countries`：`addressCount` 为可生成的地址总数，`residentialCount` 为其中有住宅证据的部分。
 - `GET /availability`：`available` 表示有可生成地址，`residentialAvailable` 表示有住宅地址。
 - `GET /client-context?ip=8.8.8.8`：返回 IP 对应的国家、州省、城市、邮编和坐标。服务位于反向代理之后时，需在部署配置中设置 `TRUST_PROXY=true` 才能获取真实客户端 IP。
+- IP 定位优先使用本机 [DB-IP City Lite](https://db-ip.com/)（CC BY 4.0，位置为近似值），API 在后台下载并校验月度更新。离线库不可用或未命中支持的国家时，才将 IP 发给已配置的在线服务。使用结果的网页须链接到 DB-IP。
 - `GET /coverage?country=FR`：分别返回总量、行政区覆盖率、各级最低数量三项规则的完成情况。
 - `GET /addresses/{id}`：重新查询某条仍在发布的地址。
 

@@ -104,6 +104,16 @@ describe('address generation index', () => {
         address_id: 'fixture-address', country_rank: 1, residential_rank: 1, residential_ready: 1
       });
       expect(row.search_text).toContain('college avenue');
+      const totals = () => database.prepare("SELECT total_count,residential_count FROM generation_region_totals WHERE country_code='US' AND admin1_code_key='ca'").first();
+      expect(await totals()).toMatchObject({ total_count: 1, residential_count: 1 });
+      const refresh = () => refreshAddressGenerationIndex(database, 'US', { addressIds: ['fixture-address'] });
+      await refresh();
+      expect(await totals()).toMatchObject({ total_count: 1, residential_count: 1 });
+      await database.exec("UPDATE address_pool SET active=0,retired_at='2026-12-14T00:00:00Z' WHERE id='fixture-address'");
+      await refresh();
+      expect(await totals()).toMatchObject({ total_count: 0, residential_count: 0 });
+      await database.exec("UPDATE address_pool SET active=1,retired_at=NULL WHERE id='fixture-address'");
+      await refresh();
       await expect(pickAddressPoolV2Address(database, 'US', true, {}, undefined, 'generation-seed'))
         .resolves.toMatchObject({ id: 'pool-v2-fixture-address' });
       for (const [name, mutation, restore, filters] of [
@@ -140,6 +150,8 @@ describe('address generation index', () => {
       expect(await database.prepare('SELECT address_id FROM address_generation_index WHERE active=1').first('address_id'))
         .toBe('replacement-address');
       await database.prepare("DELETE FROM address_pool WHERE id='replacement-address'").run();
+      await refreshAddressGenerationIndex(database, 'US', { addressIds: ['replacement-address'] });
+      expect(Number((await totals())?.total_count ?? 0)).toBe(0);
       await database.prepare("UPDATE address_pool SET expires_at=NULL WHERE id='fixture-address'").run();
       await refreshAddressGenerationIndex(database, 'US');
       await database.prepare("UPDATE address_pool SET locality='',locality_key='' WHERE id='fixture-address'").run();

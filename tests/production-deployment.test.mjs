@@ -151,11 +151,11 @@ describe('production blue-green deployment', () => {
     expect(sync).toMatch(/await runtime\.close\(\);\s*process\.exit\(0\);/u);
   });
 
-  it('removes images of pruned releases and stale build cache after a successful deployment', () => {
+  it('removes only project images and never prunes shared Docker resources', () => {
     const cleanup = deploy.slice(deploy.indexOf('cleanup_release_artifacts() {'), deploy.indexOf('verify_slot() {'));
     expect(cleanup).toContain('kept+="$(basename "$target") "');
     expect(cleanup).toContain('! grep -qxF "$image" <<<"$used"');
     expect(cleanup).toContain('docker image rm "$image"');
-    expect(cleanup).toContain('docker builder prune -f --filter until=24h');
+    expect(deploy).not.toMatch(/docker\s+\w+\s+prune\b/u);
   });
 });
