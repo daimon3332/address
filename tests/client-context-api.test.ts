@@ -134,6 +134,43 @@ describe('self-hosted client context API', () => {
     expect(data).toMatchObject({ country: 'HK', regionCode: 'HK', latitude: 22.276022, longitude: 114.1751471 });
   });
 
+  it('uses IP2Location.io when both online providers fail', async () => {
+    const calls: string[] = [];
+    const data = await lookupManualIpContext('8.8.8.8', undefined, async (input) => {
+      calls.push(String(input));
+      if (calls.length < 3) return new Response(null, { status: 503 });
+      // Live keyless answer for 8.8.8.8.
+      return Response.json({
+        ip: '8.8.8.8', country_code: 'US', country_name: 'United States of America', region_name: 'California',
+        city_name: 'Mountain View', latitude: 37.38605, longitude: -122.08385, zip_code: '94043',
+        time_zone: '-08:00', asn: '15169', as: 'Google LLC', is_proxy: false
+      });
+    }, undefined, () => undefined);
+
+    expect(calls).toEqual([
+      'https://ipwho.is/8.8.8.8',
+      'https://ipapi.co/8.8.8.8/json/',
+      'https://api.ip2location.io/?ip=8.8.8.8'
+    ]);
+    expect(data).toMatchObject({
+      country: 'US', region: 'California', city: 'Mountain View', postalCode: '94043',
+      latitude: 37.38605, longitude: -122.08385
+    });
+    expect(data.timezone).toBeUndefined();
+  });
+
+  it('treats an IP2Location.io error answer as no answer and sends the optional key', async () => {
+    const calls: string[] = [];
+    const lookup = lookupManualIpContext('8.8.8.8', undefined, async (input) => {
+      calls.push(String(input));
+      if (calls.length < 3) return new Response(null, { status: 429 });
+      return Response.json({ error: { error_code: 10001, error_message: 'Invalid IP address.' } });
+    }, undefined, () => undefined, undefined, 'test-key');
+
+    await expect(lookup).rejects.toMatchObject({ code: 'IP_LOOKUP_FAILED' });
+    expect(calls[2]).toBe('https://api.ip2location.io/?ip=8.8.8.8&key=test-key');
+  });
+
   it('checks the DB-IP digest against the unpacked MMDB, never the compressed transfer', async () => {
     const data = Buffer.from('synthetic city database');
     const gzip = gzipSync(data);
