@@ -5,6 +5,7 @@ import { createBackfillProviders, readBackfillProgress, writeBackfillProgress } 
 import { PostgresTranslationCache } from '../server/sync/address-etl.mjs';
 import { ControlStore } from '../server/control/store.ts';
 import { PostgresDatabase } from '../server/database/postgres.mjs';
+import { staleCoverage } from '../server/sync/stale-coverage.mjs';
 import { pickAddressPoolV2Address } from '../server/api/repositories/address-pool-v2.ts';
 import { applyAdministrativeCatalogOverrides } from '../server/database/administrative-catalog-overrides.ts';
 
@@ -74,10 +75,10 @@ describe('source-backed translation recovery', () => {
         redistribution_allowed,status)
       VALUES ('dataset','fixture','US','v1','${observedAt}','${observedAt}','${'a'.repeat(64)}',
         'jsonl','CC0','CC0','https://example.test/license','Fixture','https://example.test','https://example.test/terms',0,0,1,'active');`);
-    await database.prepare(`INSERT INTO address_pool(id,country_code,admin1,admin1_code,locality,street,
+    await database.prepare(`INSERT INTO address_pool(id,country_code,admin1,admin1_code,locality,locality_key,street,
       house_number,postcode,latitude,longitude,native_language,component_variants_json,address_variants_json,property_type,
       quality_score,generation,coverage,random_key,active,first_seen_at,last_seen_at,retired_at,match_level)
-      VALUES ('street-fixture','US','Illinois','IL','Springfield','Main Street 21','','62701',39.78,-89.65,'en',?,?,'unknown',
+      VALUES ('street-fixture','US','Illinois','IL','Springfield','springfield','Main Street 21','','62701',39.78,-89.65,'en',?,?,'unknown',
         .95,'v1','US/IL',1,0,?,?,'publication-validation:fixture','street')`)
       .bind(JSON.stringify({ native, en: native, 'zh-CN': native }),
         JSON.stringify({ native: 'Main Street 21, Springfield, Illinois', en: '', 'zh-CN': '' }), observedAt, observedAt).run();
@@ -309,6 +310,20 @@ describe('source-backed translation recovery', () => {
       now: () => new Date(now().getTime() + 600_000) });
     expect(await database.prepare('SELECT * FROM translation_recovery').first()).toEqual(state);
     expect(translate).not.toHaveBeenCalled();
+  });
+
+  it('waits an interval before repeating a coverage recount that timed out', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    staleCoverage.clear();
+    staleCoverage.add('ZZ');
+    const transaction = vi.fn(async () => { throw Object.assign(new Error('canceled'), { code: '57014' }); });
+    await refreshStaleCoverage({ transaction }, now);
+    await refreshStaleCoverage({ transaction }, now);
+    expect(transaction).toHaveBeenCalledOnce();
+    expect(staleCoverage.has('ZZ')).toBe(true);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('residential_coverage_refresh_timeout'));
+    staleCoverage.clear();
+    warn.mockRestore();
   });
 
   it('uses the configured provider to restore a retired street and all publication projections', async () => {

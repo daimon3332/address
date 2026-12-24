@@ -1,6 +1,6 @@
 {
   "name": "address",
-  "version": "2.6.0",
+  "version": "2.6.1",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -48,19 +48,18 @@
     "@dnd-kit/sortable": "^10.0.0",
     "@dnd-kit/utilities": "^3.2.2",
     "@faker-js/faker": "^10.5.0",
-    "@hono/node-server": "2.0.10",
-    "astro": "7.2.8",
-    "hono": "4.13.5",
+    "@hono/node-server": "2.2.0",
+    "astro": "7.5.3",
+    "hono": "4.13.28",
     "libphonenumber-js": "^1.13.12",
     "lucide-react": "^1.28.0",
     "maplibre-gl": "6.4.1",
-    "mmdb-lib": "3.0.5",
     "opencc-js": "^1.4.1",
     "pg": "^8.22.0",
     "pinyin-pro": "^3.28.1",
     "react": "19.2.7",
     "react-dom": "19.2.7",
-    "zod": "4.4.3"
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@astrojs/check": "0.9.9",
@@ -68,13 +67,13 @@
     "@types/pg": "^8.20.3",
     "@types/react": "19.2.17",
     "@types/react-dom": "19.2.3",
-    "concurrently": "10.0.5",
+    "concurrently": "10.1.0",
     "fflate": "^0.8.3",
     "pg-mem": "^3.0.14",
     "playwright": "^1.61.1",
     "tsx": "4.23.1",
     "typescript": "6.0.3",
-    "vitest": "4.1.11"
+    "vitest": "4.1.12"
   },
   "overrides": {
     "devalue": "5.9.4"

@@ -1,7 +1,6 @@
 import { normalizeIpAddress, type ClientContext } from '../../../src/domain/client-context';
 import { clientContextFromLocation, type ClientLocationInput } from './client-context';
 import { fetchWithTimeout } from './fetch-timeout';
-import { localIpLocation } from './db-ip';
 
 const DEFAULT_IP_GEOLOCATION_API_URL = 'https://ipwho.is/{ip}';
 const DEFAULT_IP_GEOLOCATION_FALLBACK_API_URL = 'https://ipapi.co/{ip}/json/';
@@ -26,8 +25,7 @@ export const lookupManualIpContext = async (
   input: string,
   apiUrl = DEFAULT_IP_GEOLOCATION_API_URL,
   fetcher: typeof fetch = fetch,
-  fallbackApiUrl = DEFAULT_IP_GEOLOCATION_FALLBACK_API_URL,
-  local = localIpLocation
+  fallbackApiUrl = DEFAULT_IP_GEOLOCATION_FALLBACK_API_URL
 ): Promise<ClientContext> => {
   const ip = normalizeIpAddress(input);
   if (!ip) throw new ManualIpLookupError('INVALID_IP', 'The manual IP must be a valid IPv4 or IPv6 address.', 400);
@@ -39,11 +37,6 @@ export const lookupManualIpContext = async (
     );
   }
 
-  const offline = local(ip);
-  if (offline) {
-    const result = clientContextFromLocation(offline, 'manual-database');
-    if (result.country) return result;
-  }
   const endpoints = [...new Set([apiUrl, fallbackApiUrl].filter(Boolean))];
   for (const endpoint of endpoints) {
     try {
@@ -59,8 +52,9 @@ export const lookupManualIpContext = async (
       if ('success' in value && (value as { success?: unknown }).success === false) continue;
       if ('error' in value && (value as { error?: unknown }).error === true) continue;
       const location = value as ClientLocationInput & Record<string, unknown>;
+      const country = firstString(location.countryCode, location.country_code, location.country);
       const result = clientContextFromLocation({
-        country: firstString(location.countryCode, location.country_code, location.country),
+        country,
         region: firstString(location.region, location.stateProv, location.state_prov),
         regionCode: firstString(location.regionCode, location.region_code, location.stateCode, location.state_code),
         city: location.city,
@@ -71,7 +65,8 @@ export const lookupManualIpContext = async (
         colo: location.colo,
         accuracyRadiusKm: firstNumberLike(location.accuracyRadiusKm, location.accuracy_radius)
       }, 'manual-database');
-      if (result.country) return result;
+      // A located IP outside the supported countries is an answer (supported: false), not a failed lookup.
+      if (result.country || /^[a-z]{2}$/iu.test(country?.trim() || '')) return result;
     } catch {}
   }
   throw new ManualIpLookupError('IP_LOOKUP_FAILED', 'The manual IP database lookup failed.', 502);

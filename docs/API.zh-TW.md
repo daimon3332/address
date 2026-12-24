@@ -173,7 +173,7 @@ curl -fsS "https://address.example.com/api/v1/locations/search?country=CN&field=
 - `GET /countries`：`addressCount` 為可生成的地址總數，`residentialCount` 為其中有住宅證據的部分。
 - `GET /availability`：`available` 表示有可生成地址，`residentialAvailable` 表示有住宅地址。
 - `GET /client-context?ip=8.8.8.8`：返回 IP 對應的國家、州省、城市、郵遞區號和座標。服務位於反向代理之後時，需在部署配置中設定 `TRUST_PROXY=true` 才能獲取真實客戶端 IP。
-- IP 定位優先使用本機 [DB-IP City Lite](https://db-ip.com/)（CC BY 4.0，位置為近似值），API 在背景下載並驗證每月更新。離線資料庫無法使用或未命中支援的國家時，才會將 IP 傳給已設定的線上服務。使用結果的網頁須連結至 DB-IP。
+- IP 定位會將 IP 傳給已設定的線上服務，位置為近似值。
 - `GET /coverage?country=FR`：分別返回總量、行政區覆蓋率、各級最低數量三項規則的完成情況。
 - `GET /addresses/{id}`：重新查詢某條仍在釋出的地址。
 

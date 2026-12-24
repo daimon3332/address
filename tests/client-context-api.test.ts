@@ -1,7 +1,4 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createHash } from 'node:crypto';
-import { gzipSync } from 'node:zlib';
-import { unpackDbIp } from '../server/api/services/db-ip';
 import app from '../server/api/index';
 import { lookupManualIpContext } from '../server/api/services/ip-geolocation';
 
@@ -134,19 +131,15 @@ describe('self-hosted client context API', () => {
     expect(data).toMatchObject({ country: 'HK', regionCode: 'HK', latitude: 22.276022, longitude: 114.1751471 });
   });
 
-  it('checks the DB-IP digest against the unpacked MMDB, never the compressed transfer', async () => {
-    const data = Buffer.from('synthetic city database');
-    const gzip = gzipSync(data);
-    await expect(unpackDbIp(gzip, createHash('sha1').update(data).digest('hex'))).resolves.toEqual(data);
-    await expect(unpackDbIp(gzip, createHash('sha1').update(gzip).digest('hex'))).rejects.toThrow('checksum mismatch');
-  });
-
-  it('does not dispatch an IP to either online provider on a local hit', async () => {
-    const external = vi.fn(async () => new Response(null, { status: 429 }));
-    const context = await lookupManualIpContext('8.8.8.8', undefined, external, undefined,
-      () => ({ country: 'US', city: 'Fixture', latitude: 35, longitude: -120 }));
-    expect(context).toMatchObject({ country: 'US', city: 'Fixture', latitude: 35 });
-    expect(external).not.toHaveBeenCalled();
+  it('answers unsupported for an IP located outside the supported countries', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ success: true, country_code: 'CH', city: 'Zurich' })));
+    const context = await app.request('/api/v1/client-context?ip=130.59.31.80', {}, { ALLOWED_ORIGIN: '*' });
+    expect(context.status).toBe(200);
+    await expect(context.json()).resolves.toMatchObject({ data: { supported: false } });
+    const generated = await app.request('/api/v1/generate?mode=ip-region&ip=130.59.31.80', {}, { ALLOWED_ORIGIN: '*' });
+    expect(generated.status).toBe(400);
+    await expect(generated.json()).resolves.toMatchObject({ error: { code: 'IP_LOCATION_UNAVAILABLE' } });
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it('returns structured errors for invalid input and a disabled lookup endpoint', async () => {

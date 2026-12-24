@@ -198,6 +198,11 @@ export const refreshStaleCoverage = async (database, now, { force = false } = {}
       coverageRefreshedAt.set(country, Date.now());
     } catch (error) {
       if (!['55P03', '57014', '40001', '40P01'].includes(error.code)) throw error;
+      // A timed-out recount held the publication locks for its whole run; it waits an interval instead of repeating at once.
+      if (error.code === '57014') {
+        coverageRefreshedAt.set(country, Date.now());
+        console.warn(JSON.stringify({ event: 'residential_coverage_refresh_timeout', countryCode: country }));
+      }
     }
   }
 };

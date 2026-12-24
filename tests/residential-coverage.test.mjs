@@ -137,11 +137,11 @@ describe('published residential coverage', () => {
       ['ca', 'California', 'Los Angeles', '90001', -118.24, '加利福尼亚州', '洛杉矶']
     ]) {
       const components = { houseNumber: '1', street: 'Main Street', locality: city, postalLocality: city, admin1, postcode };
-      await database.prepare(`INSERT INTO address_pool(id,country_code,admin1,locality,postal_locality,postcode,street,
+      await database.prepare(`INSERT INTO address_pool(id,country_code,admin1,locality,postal_locality,locality_key,postal_locality_key,postcode,street,
         house_number,latitude,longitude,native_language,component_variants_json,address_variants_json,property_type,
         quality_score,generation,coverage,random_key,active,first_seen_at,last_seen_at)
-        VALUES (?,'US',?,?,?,?, 'Main Street','1',40,?,'en',?,?,'residential',.95,'fixture',?,1,1,?,?)`)
-        .bind(id, admin1, city, city, postcode, longitude, JSON.stringify({
+        VALUES (?,'US',?,?,?,?,?,?, 'Main Street','1',40,?,'en',?,?,'residential',.95,'fixture',?,1,1,?,?)`)
+        .bind(id, admin1, city, city, city.toLowerCase(), city.toLowerCase(), postcode, longitude, JSON.stringify({
           native: components, en: components, 'zh-CN': { ...components, street: '主街', locality: zhCity, admin1: zhAdmin1 }
         }), JSON.stringify({ native: '1 Main Street', en: '1 Main Street', 'zh-CN': '主街1号' }), `${admin1}:${city}`, now, now).run();
       await database.batch(['address_existence', 'residential_use'].map((type, index) => database.prepare(`
@@ -226,9 +226,10 @@ describe('published residential coverage', () => {
         return { results: [] };
       } }) })
     }, 'KR', now, undefined, { useGenerationIndex: true, inTransaction: true });
-    const query = queries.find((sql) => sql.includes('FROM address_generation_index generation'));
+    const query = queries.find((sql) => sql.includes('FROM address_generation_index'));
     expect(query).toBeDefined();
-    expect(query).not.toMatch(/component_variants_json|address_pool_evidence/u);
+    // Only columns of idx_generation_location_groups: a pool join or a name column makes it read the whole table.
+    expect(query).not.toMatch(/component_variants_json|address_pool|\b(?:postal_)?locality\b/u);
   });
 
   it.each(['valid', 'stale_evidence', 'retired_dataset', 'revoked_dataset', 'revoked_source'])(
@@ -288,10 +289,10 @@ describe('published residential coverage', () => {
       .bind(`duplicate-${type}`, now, type, now)));
     const components = { houseNumber: '', street: 'Fixture Road', locality: 'New York City',
       postalLocality: 'New York City', admin1: 'NY', postcode: '10001' };
-    await database.prepare(`INSERT INTO address_pool(id,country_code,admin1,locality,postal_locality,postcode,street,
+    await database.prepare(`INSERT INTO address_pool(id,country_code,admin1,locality,postal_locality,locality_key,postal_locality_key,postcode,street,
       house_number,latitude,longitude,native_language,component_variants_json,address_variants_json,property_type,
       quality_score,generation,coverage,random_key,active,first_seen_at,last_seen_at,match_level)
-      VALUES ('street','US','NY','New York City','New York City','10001','Fixture Road','',40,-73.99,'en',?,?,'unknown',
+      VALUES ('street','US','NY','New York City','New York City','new york city','new york city','10001','Fixture Road','',40,-73.99,'en',?,?,'unknown',
         .95,'fixture','NY:New York City',2,1,?,?,'street')`).bind(JSON.stringify({
       native: components, en: components, 'zh-CN': { ...components, street: '测试路', locality: '纽约市', admin1: '纽约州' }
     }), JSON.stringify({ native: 'Fixture Road', en: 'Fixture Road', 'zh-CN': '测试路' }), now, now).run();
@@ -351,10 +352,10 @@ describe('published residential coverage', () => {
         VALUES (3,'US','CA2','California','California','加利福尼亚州','state',NULL,'/3')`),
       database.prepare(`INSERT INTO catalog_cities(id,country_code,region_id,name,native_name,zh_name,type,population)
         VALUES (13,'US',3,'Los Angeles','Los Angeles','洛杉矶','city',3900000)`),
-      database.prepare(`INSERT INTO address_pool(id,country_code,admin1,locality,postal_locality,postcode,street,
+      database.prepare(`INSERT INTO address_pool(id,country_code,admin1,locality,postal_locality,locality_key,postal_locality_key,postcode,street,
         house_number,latitude,longitude,native_language,component_variants_json,address_variants_json,property_type,
         quality_score,generation,coverage,random_key,active,first_seen_at,last_seen_at)
-        SELECT 'ca-duplicate',country_code,'CA2',locality,postal_locality,postcode,street,house_number,latitude,longitude,
+        SELECT 'ca-duplicate',country_code,'CA2',locality,postal_locality,locality_key,postal_locality_key,postcode,street,house_number,latitude,longitude,
           native_language,component_variants_json,address_variants_json,property_type,quality_score,generation,coverage,
           random_key,active,first_seen_at,last_seen_at FROM address_pool WHERE id='ca'`),
       ...['address_existence', 'residential_use'].map((type, index) => database.prepare(`

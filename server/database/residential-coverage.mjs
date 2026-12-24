@@ -89,34 +89,32 @@ export const refreshResidentialCoverage = async (
     }
   }
   const country = String(countryCode || '').trim().toUpperCase();
-  const cityColumn = (alias) => {
-    const locality = alias === 'address' ? administrativeValueSql('locality', alias) : `${alias}.locality`;
-    return ['HK', 'SG'].includes(country) ? `COALESCE(NULLIF(${locality},''),${alias}.postal_locality)`
-      : `COALESCE(NULLIF(${alias}.postal_locality,''),${locality})`;
-  };
+  const locality = administrativeValueSql('locality', 'address');
+  const cityName = ['HK', 'SG'].includes(country) ? `COALESCE(NULLIF(${locality},''),address.postal_locality)`
+    : `COALESCE(NULLIF(address.postal_locality,''),${locality})`;
   const admin1 = administrativeValueSql('admin1', 'address');
   const admin1Code = administrativeValueSql('admin1_code', 'address');
-  const groupsQuery = useGenerationIndex ? `SELECT generation.admin1_key AS admin1,generation.admin1_code_key AS admin1_code,
-        ${cityColumn('generation')} AS city_name,COUNT(*) AS address_count,
-        SUM(generation.residential_ready) AS residential_count
-      FROM address_generation_index generation
-      JOIN address_pool address ON address.id=generation.address_id AND address.active=1 AND address.country_code=?
-      WHERE generation.country_code=? AND generation.active=1
-      GROUP BY generation.admin1_key,generation.admin1_code_key,${cityColumn('generation')}` : `SELECT ${admin1} AS admin1,${admin1Code} AS admin1_code,
-        ${cityColumn('address')} AS city_name,COUNT(*) AS address_count,
+  // Names are matched case-insensitively, so grouping by the index keys gives the same coverage and stays inside
+  // idx_generation_location_groups; reading the names and joining the pool took over two minutes for the largest countries.
+  const cityKey = ['HK', 'SG'].includes(country) ? "COALESCE(NULLIF(locality_key,''),postal_locality_key)"
+    : "COALESCE(NULLIF(postal_locality_key,''),locality_key)";
+  const groupsQuery = useGenerationIndex ? `SELECT admin1_key AS admin1,admin1_code_key AS admin1_code,
+        ${cityKey} AS city_name,COUNT(*) AS address_count,SUM(residential_ready) AS residential_count
+      FROM address_generation_index WHERE country_code=? AND active=1
+      GROUP BY admin1_key,admin1_code_key,${cityKey}` : `SELECT ${admin1} AS admin1,${admin1Code} AS admin1_code,
+        ${cityName} AS city_name,COUNT(*) AS address_count,
         SUM(CASE WHEN address.property_type IN ('residential','apartment')
           AND address.residential_evidence=1 THEN 1 ELSE 0 END) AS residential_count
       FROM address_pool_runtime address
       WHERE address.country_code=? AND address.active=1
         AND ${addressPublicationSqlClause('address.')}
-      GROUP BY ${admin1},${admin1Code},${cityColumn('address')}`;
+      GROUP BY ${admin1},${admin1Code},${cityName}`;
   // Sequential: this runs inside a transaction, where all statements share one client.
   const regionsResult = await database.prepare(`SELECT id,parent_id,code,name,native_name,zh_name,type,path FROM catalog_regions
     WHERE country_code=?`).bind(country).all();
   const citiesResult = await database.prepare(`SELECT id,region_id,name,native_name,zh_name FROM catalog_cities
     WHERE country_code=?`).bind(country).all();
-  const groupsResult = await database.prepare(groupsQuery)
-    .bind(...(useGenerationIndex ? [country, country] : [country])).all();
+  const groupsResult = await database.prepare(groupsQuery).bind(country).all();
   checkpoint();
   const regions = regionsResult.results || [];
   const cities = citiesResult.results || [];

@@ -265,6 +265,7 @@ describe('strict residential generator page structure', () => {
   it('maps generation error codes to specific messages', () => {
     expect(generationErrorMessageKey('NO_POOL_COVERAGE', false)).toBe('noPoolCoverage');
     expect(generationErrorMessageKey('IP_REGION_NO_RESULT', true)).toBe('ipNoResult');
+    expect(generationErrorMessageKey('IP_LOCATION_UNAVAILABLE', true)).toBe('ipNoResult');
     expect(generationErrorMessageKey('UPSTREAM_TIMEOUT', false)).toBe('retry');
     expect(generationErrorMessageKey('NO_SOURCE_RESULT', false)).toBe('requestFailed');
     expect(generationErrorMessageKey('IP_DATABASE_UNAVAILABLE', true)).toBe('ipLookupFailed');

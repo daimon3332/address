@@ -271,7 +271,7 @@ export const abortableDelay = (milliseconds: number, signal: AbortSignal): Promi
 export const generationErrorMessageKey = (code: string, ipRegion: boolean): GenerationErrorMessageKey => {
   if (code === 'NO_POOL_COVERAGE') return 'noPoolCoverage';
   if (code === 'GENERATION_BUSY') return 'retry';
-  if (code === 'IP_REGION_NO_RESULT') return 'ipNoResult';
+  if (['IP_REGION_NO_RESULT', 'IP_LOCATION_UNAVAILABLE'].includes(code)) return 'ipNoResult';
   if (code.toUpperCase().includes('TIMEOUT')) return 'retry';
   return ipRegion ? 'ipLookupFailed' : 'requestFailed';
 };
@@ -1165,7 +1165,6 @@ export default function App({ locale, apiBaseUrl }: AppProps) {
       <div className="workspace-grid">
         <div className="content-column">
           <section className="ip-region-panel panel">
-            <small><a href="https://db-ip.com/" target="_blank" rel="noreferrer">IP Geolocation by DB-IP</a></small>
             <div className="ip-region-heading"><h2>{t.ipRegionTitle}</h2><div>{ipContext?.publicIp && <span><b>{t.publicIp}</b>{ipContext.publicIp}</span>}{ipLocation && <span><b>{t.detectedRegion}</b>{ipLocation}</span>}</div></div>
             <div className="ip-region-controls">
               <button type="button" onClick={() => void useCurrentIp()} disabled={loading || ipLoading}>{t.currentIp}</button>

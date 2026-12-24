@@ -173,7 +173,7 @@ curl -fsS "https://address.example.com/api/v1/locations/search?country=CN&field=
 - `GET /countries`：`addressCount` 为可生成的地址总数，`residentialCount` 为其中有住宅证据的部分。
 - `GET /availability`：`available` 表示有可生成地址，`residentialAvailable` 表示有住宅地址。
 - `GET /client-context?ip=8.8.8.8`：返回 IP 对应的国家、州省、城市、邮编和坐标。服务位于反向代理之后时，需在部署配置中设置 `TRUST_PROXY=true` 才能获取真实客户端 IP。
-- IP 定位优先使用本机 [DB-IP City Lite](https://db-ip.com/)（CC BY 4.0，位置为近似值），API 在后台下载并校验月度更新。离线库不可用或未命中支持的国家时，才将 IP 发给已配置的在线服务。使用结果的网页须链接到 DB-IP。
+- IP 定位会将 IP 发给已配置的在线服务，位置为近似值。
 - `GET /coverage?country=FR`：分别返回总量、行政区覆盖率、各级最低数量三项规则的完成情况。
 - `GET /addresses/{id}`：重新查询某条仍在发布的地址。
 
