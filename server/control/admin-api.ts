@@ -19,6 +19,7 @@ import { nonResidentialRules } from '../../src/domain/non-residential-rules.mjs'
 import { isCountryCode } from '../../src/domain/countries.ts';
 import { customBlacklistKeywords, replaceCustomBlacklist } from '../lib/custom-blacklist.mjs';
 import { originAllowed, parseAllowedOrigins } from '../lib/origin-policy';
+import { decodedPathname } from '../lib/request-path';
 import {
   deleteNodeTarget, listCountryNodeTargets, listCountryPolicies, updateCountryPolicy, upsertNodeTarget
 } from '../sync/address-policy.mjs';
@@ -1186,9 +1187,11 @@ export const authorizeWebRequest = async (control: ControlStore, request: Reques
   catch { return false; }
 };
 
-export const apiScopeForPath = (pathname: string): 'read' | 'generate' =>
-  (pathname === '/api/v1/generate' || pathname.startsWith('/api/v1/generate/') || pathname.endsWith('/address-translation'))
+export const apiScopeForPath = (pathname: string): 'read' | 'generate' => {
+  const decoded = decodedPathname(pathname);
+  return (decoded === '/api/v1/generate' || decoded.startsWith('/api/v1/generate/') || decoded.endsWith('/address-translation'))
     ? 'generate' : 'read';
+};
 
 export const authorizeApiRequest = async (control: ControlStore, request: Request): Promise<boolean> => {
   const value = bearer(request.headers.get('authorization') || undefined);

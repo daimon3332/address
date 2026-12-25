@@ -1,3 +1,5 @@
+import { decodedPathname } from '../lib/request-path';
+
 export class InFlightLimiter {
   private active = 0;
 
@@ -20,4 +22,4 @@ export class InFlightLimiter {
   }
 }
 
-export const isGenerationPath = (path: string): boolean => /^(?:\/api)?\/v1\/generate(?:\/batch)?$/u.test(path);
+export const isGenerationPath = (path: string): boolean => /^(?:\/api)?\/v1\/generate(?:\/batch)?$/u.test(decodedPathname(path));
