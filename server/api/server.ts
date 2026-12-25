@@ -15,6 +15,7 @@ import { createCredentialBrokerClient } from '../credential-broker/client.mjs';
 import { OPENAI_COMPATIBLE_TIMEOUT_MS } from '../credential-broker/openai-compatible.mjs';
 import { InFlightLimiter, isGenerationPath } from './in-flight-limiter';
 import { parseAllowedOrigins } from '../lib/origin-policy';
+import { decodedPathname } from '../lib/request-path';
 import { TranslationRouteScheduler } from '../translation/routing.mjs';
 import { translateGoogleBatch } from './services/google-translator.ts';
 import { indexTranslate, INDEX_TRANSLATE_SETTINGS_KEY, normalizeIndexTranslateSettings } from '../translation/index-translate.mjs';
@@ -203,10 +204,11 @@ await Promise.all([
 const server = serve({
   fetch: async (request, node) => {
     const url = new URL(request.url);
+    const pathname = decodedPathname(url.pathname);
     const remoteAddress = node.incoming.socket?.remoteAddress || '';
     const requestBindings = { remoteAddress };
-    if (url.pathname.startsWith('/admin/api/')) return securityHeaders(await adminApi.fetch(request, requestBindings));
-    if (url.pathname === '/_AMapService' || url.pathname.startsWith('/_AMapService/')) {
+    if (pathname.startsWith('/admin/api/')) return securityHeaders(await adminApi.fetch(request, requestBindings));
+    if (pathname === '/_AMapService' || pathname.startsWith('/_AMapService/')) {
       if (!amapProxyRateLimit(requestClientAddress(request, remoteAddress, trustProxy))) {
         return securityHeaders(Response.json({ error: 'RATE_LIMITED' }, {
           status: 429, headers: { 'Cache-Control': 'no-store', 'Retry-After': '60' }
@@ -217,30 +219,30 @@ const server = serve({
       }
       return securityHeaders(await proxyAmapServiceRequest(control, request, fetch, allowedOrigins));
     }
-    if (url.pathname.startsWith('/web-api/v1/auth/') || url.pathname.startsWith('/web-api/v1/config/')
-      || url.pathname === '/web-api/v1/public-monitor') {
+    if (pathname.startsWith('/web-api/v1/auth/') || pathname.startsWith('/web-api/v1/config/')
+      || pathname === '/web-api/v1/public-monitor') {
       return securityHeaders(await accessApi.fetch(request, requestBindings));
     }
-    if (url.pathname === '/sync-control' || url.pathname.startsWith('/sync-control/')) {
+    if (pathname === '/sync-control' || pathname.startsWith('/sync-control/')) {
       if (!syncControlPublic) return securityHeaders(new Response('Not Found', { status: 404 }));
-      const target = new URL(`${url.pathname.slice('/sync-control'.length) || '/'}${url.search}`, syncControlUrl);
+      const target = new URL(`${pathname.slice('/sync-control'.length) || '/'}${url.search}`, syncControlUrl);
       return securityHeaders(await fetch(new Request(target, request)));
     }
-    if (url.pathname.startsWith('/web-api/v1/')) {
+    if (pathname.startsWith('/web-api/v1/')) {
       if (!await authorizeWebRequest(control, request)) return securityHeaders(Response.json({ error: 'FRONTEND_AUTH_REQUIRED' }, { status: 401 }));
       const target = new URL(request.url);
       target.pathname = target.pathname.replace(/^\/web-api\/v1/u, '/api/v1');
       return securityHeaders(await runGenerationRequest(
-        target.pathname,
+        pathname.replace(/^\/web-api\/v1/u, '/api/v1'),
         async () => app.fetch(new Request(target, request), { ...await requestEnvironment(), ...node }),
         request.headers.get('x-generation-prefetch') === '1'
       ));
     }
-    if (url.pathname.startsWith('/api/')) {
+    if (pathname.startsWith('/api/')) {
       if (request.method === 'OPTIONS') {
         return securityHeaders(await app.fetch(request, { ...environment, ...node }));
       }
-      if (!['/api/v1/health', '/api/v1/ready', '/api/v1/openapi.json'].includes(url.pathname)) {
+      if (!['/api/v1/health', '/api/v1/ready', '/api/v1/openapi.json'].includes(pathname)) {
         const authorization = await apiAuthorization(control, request);
         if (authorization.status !== 'authorized') {
           const rateLimited = authorization.status === 'rate_limited';
@@ -251,23 +253,23 @@ const server = serve({
         }
       }
       return securityHeaders(await runGenerationRequest(
-        url.pathname,
+        pathname,
         async () => app.fetch(request, { ...await requestEnvironment(), ...node, API_TOKEN_AUTHENTICATED: true })
       ));
     }
     // The bare entry pages only pick a language; answering with the redirect saves loading a page that does it in script.
-    const entryPage = url.pathname.match(/^\/(admin|access)?\/?$/u);
+    const entryPage = pathname.match(/^\/(admin|access)?\/?$/u);
     if (entryPage && (request.method === 'GET' || request.method === 'HEAD')) {
       const locale = matchLocale([request.headers.get('accept-language') || '']);
       return securityHeaders(new Response(null, { status: 302, headers: {
         Location: `/${locale}/${entryPage[1] ? `${entryPage[1]}/` : ''}${url.search}`, 'Cache-Control': 'no-store', Vary: 'Accept-Language'
       } }));
     }
-    const localizedPublicPage = /^\/(?:en|zh-CN|zh-TW|ja|ko|de|fr|es|pt)\/(?:admin|access)(?:\/|$)/u.test(url.pathname);
-    const publicStatic = url.pathname.startsWith('/admin') || url.pathname.startsWith('/access') || localizedPublicPage
-      || url.pathname.startsWith('/_astro/') || /\.(?:css|js|svg|png|jpg|jpeg|webp|ico|woff2?|geojson)$/iu.test(url.pathname);
+    const localizedPublicPage = /^\/(?:en|zh-CN|zh-TW|ja|ko|de|fr|es|pt)\/(?:admin|access)(?:\/|$)/u.test(pathname);
+    const publicStatic = pathname.startsWith('/admin') || pathname.startsWith('/access') || localizedPublicPage
+      || pathname.startsWith('/_astro/') || /\.(?:css|js|svg|png|jpg|jpeg|webp|ico|woff2?|geojson)$/iu.test(pathname);
     if (!publicStatic) {
-      const requestedLocale = url.pathname.match(/^\/(en|zh-CN|zh-TW|ja|ko|de|fr|es|pt)(?:\/|$)/u)?.[1];
+      const requestedLocale = pathname.match(/^\/(en|zh-CN|zh-TW|ja|ko|de|fr|es|pt)(?:\/|$)/u)?.[1];
       const accessUrl = new URL(requestedLocale ? `/${requestedLocale}/access/` : '/access/', request.url);
       accessUrl.searchParams.set('next', `${url.pathname}${url.search}`);
       return securityHeaders(await authorizeWebRequest(control, request)
@@ -275,9 +277,9 @@ const server = serve({
         : Response.redirect(accessUrl, 302));
     }
     const response = await staticApp.fetch(request, node);
-    if (url.pathname.startsWith('/_astro/')) response.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+    if (pathname.startsWith('/_astro/')) response.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
     // Hono has no GeoJSON type; served as octet-stream the 270 KB world map was neither compressed nor cached.
-    if (url.pathname.endsWith('.geojson') && response.ok) {
+    if (pathname.endsWith('.geojson') && response.ok) {
       response.headers.set('Content-Type', 'application/geo+json');
       response.headers.set('Cache-Control', 'public, max-age=86400');
     }
